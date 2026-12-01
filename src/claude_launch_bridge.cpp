@@ -3,6 +3,7 @@
 #include "claude_support.h"
 
 #include <logonomic_cli_addon/host_simulator.h>
+#include <logonomic_cli_addon/launcher_utilities.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -10,40 +11,15 @@
 #include <unistd.h>
 #endif
 
-#include <cstddef>
 #include <cstdio>
 #include <string>
 #include <vector>
 
 #ifdef _WIN32
-namespace {
-
-std::wstring quote_argument(const std::wstring& argument)
-{
-    std::wstring result = L"\"";
-    std::size_t slashes = 0;
-    for (const wchar_t character : argument) {
-        if (character == L'\\') {
-            ++slashes;
-            continue;
-        }
-        if (character == L'"') {
-            result.append(slashes * 2 + 1, L'\\');
-        }
-        else {
-            result.append(slashes, L'\\');
-        }
-        slashes = 0;
-        result += character;
-    }
-    result.append(slashes * 2, L'\\');
-    return result + L"\"";
-}
-
-} // namespace
-
 int wmain(int argc, wchar_t** argv)
 {
+    using logonomic::cli_addon::quote_argument;
+
     if (argc >= 3 && std::wstring_view(argv[1]) == L"--quota") {
         const auto deadline = claude::Quota_clock::now() + std::chrono::seconds(30);
         std::vector<std::string> arguments;
