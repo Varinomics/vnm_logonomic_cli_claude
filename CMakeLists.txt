@@ -43,17 +43,7 @@ endif()
 
 function(claude_target target)
     target_link_libraries(${target} PRIVATE logonomic_cli_addon_sdk::sdk)
-    # The Windows API selection belongs to the platform, so a MinGW build gets
-    # the same one as MSVC.
-    if(WIN32)
-        target_compile_definitions(${target} PRIVATE
-            _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-    endif()
-    if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
-    else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
-    endif()
+    logonomic_cli_addon_sdk_configure_target(${target})
 endfunction()
 
 add_library(claude_native_context STATIC src/claude_native_context.cpp src/claude_config_directory.cpp)
