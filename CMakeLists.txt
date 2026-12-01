@@ -145,47 +145,10 @@ if(APPLE)
     list(APPEND claude_runtime_inputs "${CMAKE_CURRENT_BINARY_DIR}/generated/package-runtime-$<CONFIG>.cmake"
         "${CLAUDE_MACOS_RUNTIME_DEPLOYER}" "$<TARGET_FILE:CURL::libcurl>")
 endif()
-file(GLOB_RECURSE package_files CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/package/capabilities/*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/package/provenance/*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/package/notices/*")
-# Directory membership is an input too: removing a resource, or adding one
-# with an older timestamp, must rebuild the indexed package. file(GENERATE)
-# changes this file only when membership changes, preserving no-op builds.
-file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/package-inputs.txt"
-    CONTENT "${package_files}\n")
-add_custom_command(
-    OUTPUT "${CLAUDE_PACKAGE_DIRECTORY}/package.files.json"
-    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${CLAUDE_PACKAGE_DIRECTORY}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory
-        "${CLAUDE_PACKAGE_DIRECTORY}/adapter" "${CLAUDE_PACKAGE_DIRECTORY}/helpers"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/package/assets" "${CLAUDE_PACKAGE_DIRECTORY}/assets"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/package/capabilities" "${CLAUDE_PACKAGE_DIRECTORY}/capabilities"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/package/provenance" "${CLAUDE_PACKAGE_DIRECTORY}/provenance"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/package/notices" "${CLAUDE_PACKAGE_DIRECTORY}/notices"
-    COMMAND "${CMAKE_COMMAND}" -E copy
-        "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${CLAUDE_PACKAGE_DIRECTORY}/notices/LICENSE"
-    COMMAND "${CMAKE_COMMAND}" -E copy
-        "${CMAKE_CURRENT_BINARY_DIR}/generated/logonomic-cli-addon.json" "${CLAUDE_PACKAGE_DIRECTORY}/logonomic-cli-addon.json"
-    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:claude_adapter>"
-        "${CLAUDE_PACKAGE_DIRECTORY}/adapter/claude_adapter${CLAUDE_EXECUTABLE_SUFFIX}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:claude_helper>"
-        "${CLAUDE_PACKAGE_DIRECTORY}/helpers/claude_helper${CLAUDE_EXECUTABLE_SUFFIX}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:claude_launch_bridge>"
-        "${CLAUDE_PACKAGE_DIRECTORY}/helpers/claude_launch_bridge${CLAUDE_EXECUTABLE_SUFFIX}"
-    COMMAND ${claude_index_command}
-    DEPENDS claude_adapter claude_helper claude_launch_bridge logonomic_cli_addon_index
-        "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
-        "${CMAKE_CURRENT_BINARY_DIR}/generated/logonomic-cli-addon.json" "${CMAKE_CURRENT_BINARY_DIR}/package-inputs.txt"
-        ${package_files} ${claude_runtime_inputs} ${claude_index_dependencies}
-    VERBATIM)
-add_custom_target(claude_package ALL DEPENDS "${CLAUDE_PACKAGE_DIRECTORY}/package.files.json")
-logonomic_cli_addon_install_package("${CLAUDE_PACKAGE_DIRECTORY}" logonomic.cli.claude TARGET claude_package)
+logonomic_cli_addon_add_package(claude_package logonomic.cli.claude CLAUDE_PACKAGE_DIRECTORY
+    ADAPTER claude_adapter HELPERS claude_helper claude_launch_bridge PROJECT_LICENSE LICENSE
+    FINALIZE_COMMAND ${claude_index_command}
+    FINALIZE_DEPENDS logonomic_cli_addon_index ${claude_runtime_inputs} ${claude_index_dependencies})
 
 # Everything below is the package's own test suite, which only its standalone
 # build configures; an embedding build stages the package and stops here.
