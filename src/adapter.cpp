@@ -1,3 +1,5 @@
+#include "claude_chat.h"
+
 #include "claude_accounts.h"
 #include "claude_conversation.h"
 #include "claude_lifecycle.h"
@@ -23,6 +25,8 @@
 #else
 #include <unistd.h>
 #endif
+
+#include <vnm_filesystem_observation.h>
 
 #include <exception>
 #include <filesystem>
@@ -58,7 +62,7 @@ fs::path executable_path()
 #endif
 }
 
-void invoke(addon::Invocation_context& context, const fs::path& package_root)
+void invoke(addon::Invocation_context& context, const fs::path& package_root, claude::Chat_provider& chat)
 {
     try {
         if (context.cancel_requested()) {
@@ -101,6 +105,8 @@ void invoke(addon::Invocation_context& context, const fs::path& package_root)
         if (capability == addon::k_conversation_export_capability_id) {
             addon::handle_conversation_export(context, claude::export_conversation);
         }
+        else
+        if (capability == addon::k_session_chat_capability_id) chat.handle(context);
         else
         if (capability == addon::k_session_wake_capability_id) claude::handle_wake(context);
         else
@@ -161,11 +167,14 @@ int main()
         {"coordination-delivery", 1},
         {addon::k_interactive_initial_prompt_capability_id, addon::k_interactive_initial_prompt_version},
         {addon::k_session_wake_capability_id, addon::k_session_wake_version},
+        {addon::k_session_chat_capability_id, addon::k_session_chat_version},
         {addon::k_model_context_delivery_capability_id, addon::k_model_context_delivery_version},
         {addon::k_quota_failure_capability_id, addon::k_quota_failure_version},
         {addon::k_quota_cost_capability_id, addon::k_quota_cost_version},
     };
+    const auto observation_service = std::make_shared<vnm::filesystem_observation::Service>();
+    claude::Chat_provider chat(observation_service);
     addon::Adapter_runtime runtime(std::move(options));
-    runtime.set_invoke_handler([package_root](addon::Invocation_context& context) { invoke(context, package_root); });
+    runtime.set_invoke_handler([&](addon::Invocation_context& context) { invoke(context, package_root, chat); });
     return runtime.run();
 }

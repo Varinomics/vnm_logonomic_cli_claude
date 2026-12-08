@@ -107,6 +107,36 @@ async function run() {
     assert.deepEqual(await main(['reserve', directory, duplicate.id], ''), accepted);
     await main(['reply', directory, duplicate.id], JSON.stringify(accepted));
 
+    const human_request = () => {
+        const value = request();
+        value.operation = 'chat-submit';
+        delete value.payload.notification_id;
+        delete value.payload.instruction;
+        value.payload.message_id = 'f'.repeat(32);
+        // The SDK's 48KiB text limit is measured before JSON escaping. Native
+        // bridge framing must retain every admitted byte even in this case.
+        value.payload.text = '\u0001'.repeat(49152);
+        return value;
+    };
+    const human = await claim(human_request());
+    assert.deepEqual(await main(['reserve', directory, human.id], ''), { reserved: true });
+    const submitting_human = main(['submit', directory, human.id], '');
+    assert.deepEqual(await main(['receive', directory], JSON.stringify(registration)), human);
+    assert.deepEqual(await main(['activate', directory, human.id], ''), { available: true });
+    assert.deepEqual(await main(['guard-request', directory], ''), human);
+    const native_human = { text: human.payload.text, origin: { kind: 'plugin', name: 'logonomic-wake-dispatch' } };
+    await main(['native-reply', directory, human.id], JSON.stringify(native_human));
+    assert.deepEqual(await submitting_human, native_human);
+    const human_receipt = { disposition: 'accepted', receipt: human.payload.message_id };
+    await main(['reply', directory, human.id], JSON.stringify(human_receipt));
+    const repeated_human = await claim(human_request());
+    assert.deepEqual(await main(['reserve', directory, repeated_human.id], ''), human_receipt);
+    await main(['reply', directory, repeated_human.id], JSON.stringify(human_receipt));
+    const same_named_wake = await claim(request(human.payload.message_id));
+    assert.deepEqual(await main(['reserve', directory, same_named_wake.id], ''), { reserved: true },
+        'human and mailbox input identities must remain distinct');
+    await main(['reply', directory, same_named_wake.id], JSON.stringify({ disposition: 'deferred', reason: 'fixture' }));
+
     const deferred = await claim(request('retry'));
     await main(['reserve', directory, deferred.id], '');
     await main(['reply', directory, deferred.id], JSON.stringify({ disposition: 'deferred', reason: 'native_busy' }));

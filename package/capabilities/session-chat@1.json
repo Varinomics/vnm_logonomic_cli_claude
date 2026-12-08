@@ -1,0 +1,11 @@
+{
+  "capability_id": "session-chat",
+  "version": 1,
+  "payload": {
+    "environment_names": [
+      "CLAUDE_CONFIG_DIR",
+      "HOME",
+      "USERPROFILE"
+    ]
+  }
+}

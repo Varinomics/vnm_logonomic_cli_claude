@@ -3,8 +3,9 @@
 [![CI](https://github.com/Varinomics/vnm_logonomic_cli_claude/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Varinomics/vnm_logonomic_cli_claude/actions/workflows/ci.yml)
 
 Standalone C++20 Claude Code provider for Logonomic on Windows, Linux and macOS.
-The package depends on the Logonomic CLI add-on SDK and, outside
-Windows, libcurl for its quota helper. It owns launcher
+The package depends on the Logonomic CLI add-on SDK, Qt 6.12 Core and the
+maintained filesystem observation component, and, outside Windows, libcurl for
+its quota helper. It owns launcher
 recognition, account profiles, launch preparation, Claude hooks, interactive
 resume, structured review and implementation sessions, authentication, quota,
 and transcript usage parsing.
@@ -14,6 +15,10 @@ Send provider pull requests to [the claude repository](https://github.com/Varino
 See the [repository license](LICENSE) for the terms covering Varinomics code.
 
 Set `LOGONOMIC_CLI_ADDON_SDK_SOURCE` to an explicit SDK checkout to test coordinated changes.
+`CLAUDE_OBSERVATION_SOURCE` selects a coordinated filesystem observation checkout.
+The shared SDK Qt package recipe stages the runtime closure and notices;
+`CLAUDE_QTBASE_SOURCE` selects matching qtbase notice sources and
+`CLAUDE_LINUX_RUNTIME_MATERIAL` can supply explicit Linux runtime provenance.
 
 The direct-quota tests use temporary profiles. On Windows, if your temporary
 directory inherits Claude settings from an ancestor, set `TEMP` and `TMP` for
@@ -38,6 +43,11 @@ Node must be available in the frozen launcher environment
 for hooks and resume; ordinary launch preparation reports its actual reduced
 lifecycle disposition when Node is unavailable. Hook responses contain only
 instructions returned by the authenticated host helper boundary.
+
+The independent `session-chat@1` capability supplies live Markdown conversation
+records and native human prompt admission for the existing session. See
+[live session chat](docs/session_chat.md) for exact identity binding, event-driven
+source observation, native draft protection and qualification limits.
 
 The optional `session-wake@1` capability can notify the same live interactive
 Claude session through the public [Mods API](https://code.claude.com/docs/en/plugins/mods/api).

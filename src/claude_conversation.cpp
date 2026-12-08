@@ -76,7 +76,7 @@ std::vector<std::string> block_ids(const Json& row, std::string_view type, std::
     return ids;
 }
 
-std::optional<fs::path> source_file(const fs::path& profile, std::string_view id,
+std::optional<fs::path> find_source_file(const fs::path& profile, std::string_view id,
     const std::function<bool()>& cancelled, addon::Contract_failure* failure)
 {
     const auto root = profile / "projects";
@@ -406,53 +406,64 @@ bool content_blocks(const Json& content, std::vector<Block>& blocks, Kind kind,
 
 } // namespace
 
-std::optional<addon::Conversation_export_result> export_conversation(
-    const addon::Conversation_export_request& request, const std::function<bool()>& cancelled,
-    addon::Contract_failure* failure)
+struct Conversation_projection::State
 {
-    addon::Session_launch_context context;
-    context.launch_environment = request.launch_environment;
-    context.account_context = request.account_context;
-    context.working_directory = request.working_directory;
-    const auto source = source_file(profile_for_context(context), request.provider_session_id, cancelled, failure);
-    if (!source) {
-        return {};
-    }
+    std::string session_id;
     Entries entries;
     Index by_id;
-    const auto snapshot = addon::read_conversation_jsonl(native_io_path(*source),
-        [&](const Json& row, addon::Contract_failure* error) {
-            const auto type = json::text(row, "type");
-            const auto id = json::text(row, "uuid");
-            if (type != "user" && type != "assistant" && type != "system" &&
-                type != "progress" && type != "attachment")
-            {
-                return true;
-            }
-            if (id.empty()) {
-                return fail(error, "conversation_content_invalid", "A Claude transcript entry has no identity.");
-            }
-            if ((type == "user" || type == "assistant") &&
-                json::text(row, "sessionId") != request.provider_session_id)
-            {
-                return fail(error, "conversation_identity_mismatch", "The Claude file contains another conversation.");
-            }
-            by_id[id] = entries.size();
-            entries.push_back(row);
-            return true;
-        }, cancelled, failure);
-    if (!snapshot) {
-        return {};
+};
+
+Conversation_projection::Conversation_projection(std::string session_id) : m_state(std::make_unique<State>())
+{
+    m_state->session_id = std::move(session_id);
+}
+Conversation_projection::~Conversation_projection() = default;
+
+void Conversation_projection::reset()
+{
+    m_state->entries.clear();
+    m_state->by_id.clear();
+}
+
+bool Conversation_projection::append(const Json& row, addon::Contract_failure* error)
+{
+    auto& entries = m_state->entries;
+    auto& by_id = m_state->by_id;
+    const auto type = json::text(row, "type");
+    const auto id = json::text(row, "uuid");
+    if (type != "user" && type != "assistant" && type != "system" &&
+        type != "progress" && type != "attachment")
+    {
+        return true;
     }
+    if (id.empty()) {
+        return fail(error, "conversation_content_invalid", "A Claude transcript entry has no identity.");
+    }
+    if ((type == "user" || type == "assistant") &&
+        json::text(row, "sessionId") != m_state->session_id)
+    {
+        return fail(error, "conversation_identity_mismatch", "The Claude file contains another conversation.");
+    }
+    by_id[id] = entries.size();
+    entries.push_back(row);
+    return true;
+}
+
+std::optional<std::vector<std::pair<std::string, addon::Conversation_message>>>
+Conversation_projection::messages(bool compact, addon::Contract_failure* failure) const
+{
+    const auto& entries = m_state->entries;
+    const auto& by_id = m_state->by_id;
     const auto chain = active_chain(entries, by_id, failure);
     if (!chain) {
+        if (failure->reason_code == "conversation_content_unavailable") {
+            *failure = {};
+            return std::vector<std::pair<std::string, addon::Conversation_message>>{};
+        }
         return {};
     }
     const auto restored = restore_parallel_tools(entries, by_id, *chain);
-    addon::Conversation_writer writer(request, cancelled);
-    if (!writer.open(failure)) {
-        return {};
-    }
+    std::vector<std::pair<std::string, addon::Conversation_message>> result;
     for (const auto index : restored) {
         const auto& row = entries[index];
         if (!visible(row)) {
@@ -462,7 +473,7 @@ std::optional<addon::Conversation_export_result> export_conversation(
         if (flag(row, "isCompactSummary")) {
             message.role = "Compacted conversation summary";
             message.content.push_back({Kind::TEXT,
-                request.compact
+                compact
                     ? "Claude retained a summary of earlier messages; original messages before compaction "
                       "are not reconstructed."
                     : "Claude retained a summary of earlier messages. This export includes that summary and the "
@@ -482,9 +493,44 @@ std::optional<addon::Conversation_export_result> export_conversation(
         {
             return {};
         }
-        if (!message.content.empty() && !writer.append(message, failure)) {
-            return {};
-        }
+        if (!message.content.empty()) result.emplace_back(json::text(row, "uuid"), std::move(message));
+    }
+    return result;
+}
+
+std::optional<fs::path> conversation_source_file(const fs::path& profile, std::string_view session_id,
+    const std::function<bool()>& cancelled, addon::Contract_failure* failure)
+{
+    return find_source_file(profile, session_id, cancelled, failure);
+}
+
+std::optional<addon::Conversation_export_result> export_conversation(
+    const addon::Conversation_export_request& request, const std::function<bool()>& cancelled,
+    addon::Contract_failure* failure)
+{
+    addon::Session_launch_context context;
+    context.launch_environment = request.launch_environment;
+    context.account_context = request.account_context;
+    context.working_directory = request.working_directory;
+    const auto source = conversation_source_file(profile_for_context(context), request.provider_session_id, cancelled, failure);
+    if (!source) {
+        return {};
+    }
+    Conversation_projection projection(request.provider_session_id);
+    const auto snapshot = addon::read_conversation_jsonl(native_io_path(*source),
+        [&](const Json& row, addon::Contract_failure* error) { return projection.append(row, error); },
+        cancelled, failure);
+    if (!snapshot) return {};
+    const auto messages = projection.messages(request.compact, failure);
+    if (!messages) return {};
+    if (messages->empty()) {
+        fail(failure, "conversation_content_unavailable", "No retained Claude conversation messages are available.");
+        return {};
+    }
+    addon::Conversation_writer writer(request, cancelled);
+    if (!writer.open(failure)) return {};
+    for (const auto& [id, message] : *messages) {
+        if (!writer.append(message, failure)) return {};
     }
     return writer.finish(snapshot->incomplete_tail_omitted, failure);
 }

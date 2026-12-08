@@ -498,7 +498,7 @@ void handle_preparation(addon::Invocation_context& context, const fs::path& pack
         std::vector<std::string> plugins;
         if (hooks) {
             plugins.push_back(path_string(package_root / "assets/claude-hooks"));
-            if (input->session_wake) {
+            if (input->session_wake || input->session_chat) {
                 plugins.push_back(path_string(package_root / "assets/claude-wake-dispatch"));
             }
         }
@@ -525,7 +525,8 @@ void handle_preparation(addon::Invocation_context& context, const fs::path& pack
                 result.set.emplace_back("CLAUDE_CONFIG_DIR", profile_selector_for_launch(launch));
             }
         }
-        if (input->session_wake) prepare_wake(result, input->profile_storage, argv.has_value() && hooks, package_root);
+        if (input->session_wake || input->session_chat) prepare_native_input(result, input->profile_storage, argv.has_value() && hooks, package_root,
+            input->session_wake.has_value(), input->session_chat.has_value());
         if (input->initial_prompt) {
             // The host holds a patch to the same bounds; one over them would
             // fail the launch after this package acknowledged the prompt.
@@ -605,7 +606,7 @@ void handle_preparation(addon::Invocation_context& context, const fs::path& pack
         return;
     }
     std::vector<std::string> plugins{path_string(package_root / "assets/claude-hooks")};
-    if (launch.session_wake) {
+    if (launch.session_wake || launch.session_chat) {
         plugins.push_back(path_string(package_root / "assets/claude-wake-dispatch"));
     }
     const auto argv = prepared_argv(launch.launcher_argv, input->title_instruction,
@@ -621,7 +622,8 @@ void handle_preparation(addon::Invocation_context& context, const fs::path& pack
     result.patch.set.emplace_back("CLAUDE_CONFIG_DIR", profile_selector_for_launch(launch));
     result.patch.profile_storage = launch.profile_storage;
     result.patch.account_context = launch.account_context;
-    if (launch.session_wake) prepare_wake(result.patch, launch.profile_storage, true, package_root);
+    if (launch.session_wake || launch.session_chat) prepare_native_input(result.patch, launch.profile_storage, true, package_root,
+        launch.session_wake.has_value(), launch.session_chat.has_value());
     result.patch.set.emplace_back("CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS", "5000");
     result.acknowledgment.record_digest_hex = addon::resume_record_digest_hex(input->resume_record);
     context.succeed(addon::encode_resume_prepare_result(result, 2));

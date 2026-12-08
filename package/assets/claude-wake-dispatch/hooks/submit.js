@@ -50,7 +50,8 @@ async function listen($, current) {
             {
                 // The dependent guard reads the exact active request at native
                 // admission, after any native queue wait, and may drop it.
-                result = await $.prompt.submit({ text: request.payload.instruction });
+                result = await $.prompt.submit({ text: request.operation === 'chat-submit'
+                    ? request.payload.text : request.payload.instruction });
             }
             await bridge($, 'native-reply', request.id, result);
         }

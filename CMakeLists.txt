@@ -41,6 +41,8 @@ else()
     endif()
 endif()
 
+include(cmake/claude_observation_dependency.cmake)
+
 function(claude_target target)
     target_link_libraries(${target} PRIVATE logonomic_cli_addon_sdk::sdk)
     logonomic_cli_addon_sdk_configure_target(${target})
@@ -65,6 +67,7 @@ claude_target(claude_quota_windows)
 target_include_directories(claude_quota_windows PUBLIC src)
 
 add_library(claude_provider STATIC
+    src/claude_chat.cpp
     src/claude_conversation.cpp src/claude_cost.cpp
     src/claude_accounts.cpp src/claude_launcher.cpp src/claude_launcher_approval.cpp
     src/claude_lifecycle.cpp
@@ -73,6 +76,7 @@ add_library(claude_provider STATIC
 claude_target(claude_provider)
 target_include_directories(claude_provider PUBLIC src)
 target_link_libraries(claude_provider PUBLIC logonomic_cli_addon_sdk::sdk
+    logonomic_cli_addon_sdk::filesystem_observer
     PRIVATE claude_native_context claude_quota_windows)
 add_executable(claude_adapter src/adapter.cpp)
 target_compile_definitions(claude_adapter PRIVATE LOGONOMIC_CLI_ADDON_ADAPTER_VERSION="${PROJECT_VERSION}")
@@ -101,43 +105,18 @@ endif()
 
 logonomic_cli_addon_package_platform(CLAUDE_PLATFORM)
 set(CLAUDE_EXECUTABLE_SUFFIX "${CMAKE_EXECUTABLE_SUFFIX}")
-logonomic_cli_addon_package_directory(logonomic.cli.claude CLAUDE_PACKAGE_DIRECTORY)
 configure_file(package/logonomic-cli-addon.json.in generated/logonomic-cli-addon.json @ONLY)
-if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(CLAUDE_RUNTIME_NOTICES_DIRECTORY "" CACHE PATH
-        "Copyright/license files for external runtimes, named <library filename>.txt")
-endif()
-set(claude_index_options)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND claude_index_options LINUX_RUNTIME
-        CONTROLLED_TARGETS claude_adapter claude_helper claude_launch_bridge)
-    if(CLAUDE_RUNTIME_NOTICES_DIRECTORY)
-        list(APPEND claude_index_options RUNTIME_NOTICES "${CLAUDE_RUNTIME_NOTICES_DIRECTORY}")
-    endif()
-endif()
-logonomic_cli_addon_package_indexer(claude_package_indexer claude_index_dependencies ${claude_index_options})
-set(claude_index_command ${claude_package_indexer} "${CLAUDE_PACKAGE_DIRECTORY}"
-    --third-party assets/claude.svg notices/lobe_icons_mit.txt provenance/lobe_icons.json)
-set(claude_runtime_inputs "")
-if(APPLE)
-    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
-    logonomic_cli_addon_macos_runtime_deployer(CLAUDE_MACOS_RUNTIME_DEPLOYER)
-    foreach(target claude_adapter claude_helper claude_launch_bridge)
-        target_link_options(${target} PRIVATE "LINKER:-headerpad_max_install_names")
-    endforeach()
-    configure_file(cmake/claude_package_macos_runtime.cmake.in generated/package-runtime.cmake.in @ONLY)
-    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/package-runtime-$<CONFIG>.cmake"
-        INPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/package-runtime.cmake.in")
-    set(claude_index_command "${CMAKE_COMMAND}"
-        "-DPACKAGE=${CLAUDE_PACKAGE_DIRECTORY}"
-        -P "${CMAKE_CURRENT_BINARY_DIR}/generated/package-runtime-$<CONFIG>.cmake")
-    list(APPEND claude_runtime_inputs "${CMAKE_CURRENT_BINARY_DIR}/generated/package-runtime-$<CONFIG>.cmake"
-        "${CLAUDE_MACOS_RUNTIME_DEPLOYER}" "$<TARGET_FILE:CURL::libcurl>")
-endif()
-logonomic_cli_addon_add_package(claude_package logonomic.cli.claude CLAUDE_PACKAGE_DIRECTORY
-    ADAPTER claude_adapter HELPERS claude_helper claude_launch_bridge PROJECT_LICENSE LICENSE
-    FINALIZE_COMMAND ${claude_index_command}
-    FINALIZE_DEPENDS logonomic_cli_addon_index ${claude_runtime_inputs} ${claude_index_dependencies})
+set(CLAUDE_QTBASE_SOURCE "" CACHE PATH "qtbase source matching the selected runtime (notices)")
+set(CLAUDE_RUNTIME_NOTICES_DIRECTORY "" CACHE PATH "External runtime notices by library filename")
+set(CLAUDE_LINUX_RUNTIME_MATERIAL "" CACHE FILEPATH "Selected Qt/runtime input provenance")
+logonomic_cli_addon_add_qt_package(claude_package logonomic.cli.claude CLAUDE_PACKAGE_DIRECTORY
+    ADAPTER claude_adapter HELPERS claude_helper claude_launch_bridge
+    QTBASE_SOURCE "${CLAUDE_QTBASE_SOURCE}"
+    RUNTIME_NOTICES "${CLAUDE_RUNTIME_NOTICES_DIRECTORY}"
+    LINUX_RUNTIME_MATERIAL "${CLAUDE_LINUX_RUNTIME_MATERIAL}"
+    EXTRA_FILES LICENSE notices/LICENSE
+    INDEX_ARGUMENTS
+        --third-party assets/claude.svg notices/lobe_icons_mit.txt provenance/lobe_icons.json)
 
 # Everything below is the package's own test suite, which only its standalone
 # build configures; an embedding build stages the package and stops here.
@@ -193,6 +172,11 @@ if(BUILD_TESTING)
     claude_target(claude_continuation_tests)
     add_test(NAME claude_continuation_tests COMMAND claude_continuation_tests)
     set_tests_properties(claude_continuation_tests PROPERTIES TIMEOUT 120 LABELS "protocol;continuation")
+    add_executable(claude_chat_tests tests/claude_chat_tests.cpp)
+    target_link_libraries(claude_chat_tests PRIVATE claude_provider)
+    claude_target(claude_chat_tests)
+    add_test(NAME claude_chat_tests COMMAND claude_chat_tests)
+    set_tests_properties(claude_chat_tests PROPERTIES TIMEOUT 30 LABELS "protocol;session-chat")
     add_executable(claude_contract_tests tests/claude_contract_tests.cpp)
     target_link_libraries(claude_contract_tests PRIVATE claude_provider)
     claude_target(claude_contract_tests)
@@ -287,6 +271,11 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-hooks/hooks/wake.js"
             "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-wake-dispatch/hooks/submit.js")
         set_tests_properties(claude_activation_hook_tests PROPERTIES TIMEOUT 30)
+        add_test(NAME claude_chat_hook_tests COMMAND "${CLAUDE_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/claude_chat_hook_tests.mjs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-hooks/hooks/wake.js"
+            "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-wake-dispatch/hooks/submit.js")
+        set_tests_properties(claude_chat_hook_tests PROPERTIES TIMEOUT 30)
     else()
         message(WARNING "Node is unavailable: claude_hook_contract_tests cannot qualify this package and will fail. Use BUILD_TESTING=OFF for a package-only build.")
         add_test(NAME claude_hook_contract_tests COMMAND "${CMAKE_COMMAND}" -E false)

@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 
 function read_json(file) {
     const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 65536) throw new Error('invalid_file');
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 524288) throw new Error('invalid_file');
     return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
@@ -186,6 +186,11 @@ function receipt_path(directory, notification_id) {
     return path.join(directory, crypto.createHash('sha256').update(notification_id).digest('hex') + '.receipt');
 }
 
+function request_receipt(directory, request) {
+    return receipt_path(directory, request.operation === 'chat-submit'
+        ? 'chat:' + request.payload.message_id : request.payload.notification_id);
+}
+
 async function main(argv, input) {
     const [operation, directory, id] = argv;
     const deadline = Date.now() + 20000;
@@ -262,9 +267,9 @@ async function main(argv, input) {
     }
     if (operation === 'reserve') {
         if (request.expires_at_ms <= Date.now() || !identity_matches(directory, request)) {
-            return { disposition: 'deferred', reason: 'claude_wake_expired' };
+            return { disposition: request.operation === 'chat-submit' ? 'rejected' : 'deferred', reason: 'claude_wake_expired' };
         }
-        const file = receipt_path(directory, request.payload.notification_id);
+        const file = request_receipt(directory, request);
         const uncertain = { disposition: 'uncertain', reason: 'claude_wake_result_unknown' };
         try {
             fs.writeFileSync(file, JSON.stringify({ id, result: uncertain }), { flag: 'wx', mode: 0o600 });
@@ -277,8 +282,8 @@ async function main(argv, input) {
     }
     if (operation !== 'reply') throw new Error('invalid_operation');
     const result = JSON.parse(input);
-    if (request.operation === 'notify') {
-        const file = receipt_path(directory, request.payload.notification_id);
+    if (request.operation === 'notify' || request.operation === 'chat-submit') {
+        const file = request_receipt(directory, request);
         try {
             const saved = read_json(file);
             if (saved.id === id) {
@@ -303,7 +308,7 @@ if (require.main === module) {
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', chunk => {
         input += chunk;
-        if (input.length > 65536) process.exit(1);
+        if (Buffer.byteLength(input, 'utf8') > 524288) process.exit(1);
     });
     process.stdin.on('end', () => {
         main(process.argv.slice(2), input).then(result => {

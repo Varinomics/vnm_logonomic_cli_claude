@@ -156,6 +156,14 @@ function queue_model($, current, captured, agent_id, model, source) {
 }
 
 async function admission($, request, current) {
+    const human = request.operation === 'chat-submit';
+    const refused = human ? 'rejected' : 'deferred';
+    if (human && (!/^[0-9a-f]{32}$/.test(request.payload.message_id) ||
+        typeof request.payload.text !== 'string' || request.payload.text.length === 0 ||
+        request.payload.text.includes('\0') || new TextEncoder().encode(request.payload.text).length > 49152))
+    {
+        return { disposition: 'rejected', reason: 'claude_chat_input_invalid' };
+    }
     if (!current.active || !current.binding || !await matches_activation($, current) ||
         request.payload.session.provider_session_id !== current.session_id ||
         request.payload.correlation.transition_nonce !== current.binding.transition_nonce)
@@ -163,8 +171,9 @@ async function admission($, request, current) {
         return { disposition: 'unavailable', reason: 'claude_native_session_changed' };
     }
     if (request.expires_at_ms <= await $.clock.now()) {
-        return { disposition: 'deferred', reason: 'claude_wake_expired' };
+        return { disposition: refused, reason: 'claude_wake_expired' };
     }
+    if (!human) {
     // Read live native settings, including the stricter project/local override.
     // Without explicit admission the sender's permission class is unknown.
     const project = await $.settings.read({ source: 'project' });
@@ -181,9 +190,10 @@ async function admission($, request, current) {
         return { disposition: 'unavailable', reason: 'claude_inbound_policy_unknown' };
     }
     if (inbound !== 'accept') return { disposition: 'unavailable', reason: 'claude_inbound_policy_unknown' };
-    if (current.busy) return { disposition: 'deferred', reason: 'claude_turn_busy' };
-    if (current.paused) return { disposition: 'deferred', reason: 'claude_session_paused' };
-    if ((await $.prompt.read()).text !== '') return { disposition: 'deferred', reason: 'claude_prompt_draft' };
+    }
+    if (current.busy) return { disposition: refused, reason: 'claude_turn_busy' };
+    if (!human && current.paused) return { disposition: 'deferred', reason: 'claude_session_paused' };
+    if ((await $.prompt.read()).text !== '') return { disposition: refused, reason: 'claude_prompt_draft' };
     if (!current.active || !await matches_activation($, current)) {
         return { disposition: 'unavailable', reason: 'claude_native_session_changed' };
     }
@@ -191,13 +201,14 @@ async function admission($, request, current) {
 }
 
 async function process_request($, request, current) {
+    const human = request.operation === 'chat-submit';
     const refused = await admission($, request, current);
     const dispatch = refused ? null : await bridge($, 'inspect-dispatch', undefined, current.binding);
     const unavailable = refused ?? (dispatch.available ? null : { disposition: 'unavailable', reason: 'claude_dispatch_not_ready' });
     if (request.operation === 'inspect') {
         return unavailable ? { available: false, reason: unavailable.reason } : { available: true };
     }
-    if (request.operation !== 'notify') return { disposition: 'unavailable', reason: 'claude_wake_operation_unknown' };
+    if (request.operation !== 'notify' && !human) return { disposition: 'unavailable', reason: 'claude_wake_operation_unknown' };
     if (unavailable) return unavailable;
     const reserved = await bridge($, 'reserve', request.id);
     if (!reserved.reserved) return reserved;
@@ -208,11 +219,11 @@ async function process_request($, request, current) {
         // A separate dependent plugin submits, so this plugin's prompt hook
         // participates in native admission instead of being skipped recursively.
         const result = await bridge($, 'submit', request.id);
-        if (result.drop !== undefined) return { disposition: 'deferred', reason: 'claude_native_prompt_declined' };
-        if (result.text === request.payload.instruction && result.origin?.kind === 'plugin' &&
+        if (result.drop !== undefined) return { disposition: human ? 'rejected' : 'deferred', reason: 'claude_native_prompt_declined' };
+        if (result.text === (human ? request.payload.text : request.payload.instruction) && result.origin?.kind === 'plugin' &&
             result.origin.name === 'logonomic-wake-dispatch')
         {
-            return { disposition: 'accepted', receipt: request.payload.notification_id };
+            return { disposition: 'accepted', receipt: human ? request.payload.message_id : request.payload.notification_id };
         }
         return { disposition: 'uncertain', reason: 'claude_wake_result_unknown' };
     }
@@ -369,9 +380,10 @@ export function register(on) {
         if (event.origin.kind === 'composer' || event.origin.kind === 'bridge') current.paused = false;
         if (event.origin.kind === 'plugin' && event.origin.name === 'logonomic-wake-dispatch') {
             const request = await bridge($, 'guard-request');
-            if (event.text !== request.payload.instruction) return { drop: 'Logonomic mailbox notification does not match its request.' };
+            const text = request.operation === 'chat-submit' ? request.payload.text : request.payload.instruction;
+            if (event.text !== text) return { drop: 'Logonomic input does not match its request.' };
             const refused = await admission($, request, current);
-            if (refused) return { drop: 'Logonomic mailbox notification deferred: ' + refused.reason };
+            if (refused) return { drop: 'Logonomic input declined: ' + refused.reason };
         }
         return next(event);
     }).catch(($, event, next) => {
