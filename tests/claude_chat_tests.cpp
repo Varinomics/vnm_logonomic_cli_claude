@@ -1,5 +1,6 @@
 #include "claude_chat.h"
 
+#include <logonomic_cli_addon/capability_ids.h>
 #include <logonomic_cli_addon/json_utilities.h>
 #include <logonomic_cli_addon/package_source.h>
 #include <logonomic_cli_addon/session_chat.h>
@@ -113,8 +114,10 @@ int main(int argc, char** argv)
         // The helper's first snapshot is acknowledged through its own ordered
         // pipe before this caller lists. Native state is never a transcript file.
         native.send(parse(R"({"kind":"state","input_available":true})"));
+        addon::Session_chat_list_request list_request;
+        list_request.target = target;
         const auto listed = addon::decode_session_chat_list_result(invoke(provider, "list",
-            addon::encode_session_chat_list_request({target})), nullptr);
+            addon::encode_session_chat_list_request(list_request)), nullptr);
         require(listed && listed->available && listed->candidates.size() == 1 && listed->candidates.front().id == "session-a",
             "native candidate did not reach provider list");
         const auto opened = addon::decode_session_chat_open_result(invoke(provider, "open",
