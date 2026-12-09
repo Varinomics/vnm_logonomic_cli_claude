@@ -34,7 +34,7 @@ async function open(binding, operation, payload) {
     const socket = connect(binding.port, '127.0.0.1'); socket.on('error', () => {});
     const reader = createInterface({ input: socket, crlfDelay: Infinity }), lines = reader[Symbol.asyncIterator]();
     await bounded(once(socket, 'connect'), 'helper did not connect');
-    socket.write(JSON.stringify({ version: 2, ...binding, provider_session_id: identity, transition_nonce, operation, payload }) + '\n');
+    socket.write(JSON.stringify({ ...binding, version: 2, provider_session_id: identity, transition_nonce, operation, payload }) + '\n');
     return { socket,
         async next() { const line = await bounded(lines.next(), 'native event did not arrive'); assert.equal(line.done, false); return JSON.parse(line.value); },
         async close() { if (socket.closed) return; const closed = once(socket, 'close'); socket.end(); await bounded(closed, 'native view did not close'); reader.close(); },
