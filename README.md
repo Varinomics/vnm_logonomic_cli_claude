@@ -44,10 +44,11 @@ for hooks and resume; ordinary launch preparation reports its actual reduced
 lifecycle disposition when Node is unavailable. Hook responses contain only
 instructions returned by the authenticated host helper boundary.
 
-The independent `session-chat@1` capability supplies live Markdown conversation
-records and native human prompt admission for the existing session. See
-[live session chat](docs/session_chat.md) for exact identity binding, event-driven
-source observation, native draft protection and qualification limits.
+The independent `session-chat@2` capability supplies ordered rich blocks and
+typed native approvals for an explicitly selected live conversation. A held
+Mods child follows native stream chunks and committed messages, with native
+human prompt admission. See [live session chat](docs/session_chat.md) for
+selection lifetime, media resources, draft protection and native API limits.
 
 The optional `session-wake@1` capability can notify the same live interactive
 Claude session through the public [Mods API](https://code.claude.com/docs/en/plugins/mods/api).

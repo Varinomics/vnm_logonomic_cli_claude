@@ -322,9 +322,9 @@ bool remove_bridge(const fs::path& directory)
         const auto suffix = dot == std::string::npos ? std::string{} : name.substr(dot);
         const bool message = is_hex(stem, 32) && (suffix == ".request" || suffix == ".claimed" ||
             suffix == ".response" || suffix == ".writing" || suffix == ".registration" ||
-            suffix == ".submit" || suffix == ".submitted" || suffix == ".native-response");
+            suffix == ".submit" || suffix == ".submitted" || suffix == ".native-response" || suffix == ".chat-registration");
         const bool receipt = is_hex(stem, 64) && suffix == ".receipt";
-        if (name != "registration.json" && name != "dispatch-ready.json" && name != "active.json" &&
+        if (name != "registration.json" && name != "dispatch-ready.json" && name != "active.json" && name != "native-chat.json" &&
             !message && !receipt)
         {
             continue;
@@ -539,9 +539,6 @@ void register_wake(const Json& event, const std::string& nonce)
         Json registration = Json::object();
         registration.set("provider_session_id", Json(text(event, "session_id")));
         registration.set("transition_nonce", Json(nonce));
-        // The authenticated native SessionStart owns the transcript location,
-        // including a file it will create only when the first prompt is saved.
-        registration.set("transcript_path", Json(text(event, "transcript_path")));
         registration.set("owner_pid", Json(owner->pid));
         registration.set("owner_birth", Json(owner->birth));
         const auto temporary = directory / (addon::random_nonce_hex() + ".registration");
@@ -653,51 +650,6 @@ void handle_wake(addon::Invocation_context& context)
                     addon::Session_wake_disposition::UNAVAILABLE,
                 outcome.claimed ? "claude_wake_result_unknown" : "claude_mod_not_ready", std::nullopt})));
     }
-}
-
-bool chat_input_available(const addon::Session_chat_target& target)
-{
-    const auto directory = bridge_directory(target.binding);
-    const auto registration = directory ? read_response(*directory / "registration.json") : std::nullopt;
-    return registration && text(*registration, "provider_session_id") == target.provider_session_id &&
-        text(*registration, "transition_nonce") == target.correlation.transition_nonce;
-}
-
-std::optional<fs::path> chat_source_path(const addon::Session_chat_target& target)
-{
-    const auto directory = bridge_directory(target.binding);
-    const auto registration = directory ? read_response(*directory / "registration.json") : std::nullopt;
-    if (!registration || text(*registration, "provider_session_id") != target.provider_session_id ||
-        text(*registration, "transition_nonce") != target.correlation.transition_nonce) return {};
-    const auto name = text(*registration, "transcript_path");
-    if (name.empty() || name.find('\0') != std::string::npos) return {};
-    const auto path = addon::path_from_utf8(name);
-    if (!path.is_absolute() || path.filename() != addon::path_from_utf8(target.provider_session_id + ".jsonl")) return {};
-    return path;
-}
-
-addon::Session_chat_submit_result submit_chat_input(const addon::Session_chat_target& target,
-    const addon::Session_chat_submit_request& request, addon::Invocation_context& context)
-{
-    const auto directory = bridge_directory(target.binding);
-    if (!directory || !chat_input_available(target) || context.cancel_requested())
-        return {addon::Session_chat_disposition::UNAVAILABLE, "claude_native_session_changed", std::nullopt};
-    Json payload = Json::object();
-    Json session = Json::object();
-    session.set("provider_session_id", Json(target.provider_session_id));
-    payload.set("session", std::move(session));
-    Json correlation = Json::object();
-    correlation.set("transition_nonce", Json(target.correlation.transition_nonce));
-    payload.set("correlation", std::move(correlation));
-    payload.set("message_id", Json(request.message_id));
-    payload.set("text", Json(request.text));
-    const auto outcome = exchange(context, *directory, payload, "chat-submit");
-    addon::Contract_failure failure;
-    const auto result = outcome.response ? addon::decode_session_chat_submit_result(*outcome.response, &failure)
-                                         : std::nullopt;
-    return result.value_or(addon::Session_chat_submit_result{
-        outcome.claimed ? addon::Session_chat_disposition::UNCERTAIN : addon::Session_chat_disposition::UNAVAILABLE,
-        outcome.claimed ? "claude_chat_result_unknown" : "claude_mod_not_ready", std::nullopt});
 }
 
 } // namespace claude

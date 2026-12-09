@@ -186,11 +186,6 @@ function receipt_path(directory, notification_id) {
     return path.join(directory, crypto.createHash('sha256').update(notification_id).digest('hex') + '.receipt');
 }
 
-function request_receipt(directory, request) {
-    return receipt_path(directory, request.operation === 'chat-submit'
-        ? 'chat:' + request.payload.message_id : request.payload.notification_id);
-}
-
 async function main(argv, input) {
     const [operation, directory, id] = argv;
     const deadline = Date.now() + 20000;
@@ -237,8 +232,8 @@ async function main(argv, input) {
     if (operation === 'close') {
         for (const name of fs.readdirSync(directory)) {
             const base = name.replace(/\.[0-9a-f]{32}$/, '');
-            if (['registration.json', 'dispatch-ready.json', 'active.json'].includes(base) ||
-                /^[0-9a-f]{32}\.(request|claimed|response|writing|registration|submit|submitted|native-response)$/.test(base) ||
+            if (['registration.json', 'dispatch-ready.json', 'active.json', 'native-chat.json'].includes(base) ||
+                /^[0-9a-f]{32}\.(request|claimed|response|writing|registration|submit|submitted|native-response|chat-registration)$/.test(base) ||
                 /^[0-9a-f]{64}\.receipt$/.test(base)) remove(path.join(directory, name));
         }
         try { fs.rmdirSync(directory); } catch { /* A watcher may still be closing. */ }
@@ -269,7 +264,11 @@ async function main(argv, input) {
         if (request.expires_at_ms <= Date.now() || !identity_matches(directory, request)) {
             return { disposition: request.operation === 'chat-submit' ? 'rejected' : 'deferred', reason: 'claude_wake_expired' };
         }
-        const file = request_receipt(directory, request);
+        // Rich input already has a finite operation ledger in its held view.
+        // Its one-use request is claimed by atomic rename and is never retried;
+        // retaining another receipt here would grow with retired rich views.
+        if (request.operation === 'chat-submit') return { reserved: true };
+        const file = receipt_path(directory, request.payload.notification_id);
         const uncertain = { disposition: 'uncertain', reason: 'claude_wake_result_unknown' };
         try {
             fs.writeFileSync(file, JSON.stringify({ id, result: uncertain }), { flag: 'wx', mode: 0o600 });
@@ -282,8 +281,8 @@ async function main(argv, input) {
     }
     if (operation !== 'reply') throw new Error('invalid_operation');
     const result = JSON.parse(input);
-    if (request.operation === 'notify' || request.operation === 'chat-submit') {
-        const file = request_receipt(directory, request);
+    if (request.operation === 'notify') {
+        const file = receipt_path(directory, request.payload.notification_id);
         try {
             const saved = read_json(file);
             if (saved.id === id) {

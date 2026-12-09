@@ -16,6 +16,7 @@ const model_sequence = { plugin: 'logonomic-claude-hooks', key: 'model_sequence'
 let load_version;
 
 function replace_activation(session_id, start_pending = false) {
+    activation.chat?.stop();
     activation.active = false;
     activation = { session_id, start_pending, active: false, busy: false, paused: true };
     return activation;
@@ -155,14 +156,180 @@ function queue_model($, current, captured, agent_id, model, source) {
     });
 }
 
+// The held child ends with this exact native module/activation. These pipes
+// carry events, never transcript paths. The optional writer is bounded so a
+// slow browser cannot hold or rewrite an engine stream chunk.
+function chat_send(chat, value) {
+    if (!chat || chat.closed) return Promise.resolve(false);
+    let text;
+    try { text = JSON.stringify(value) + '\n'; }
+    catch { chat.stop(); return Promise.resolve(false); }
+    const size = new TextEncoder().encode(text).length;
+    if (size > 16 * 1024 * 1024 || chat.pending_bytes + size > 16 * 1024 * 1024 || chat.pending >= 256) {
+        chat.stop(); return Promise.resolve(false);
+    }
+    chat.pending_bytes += size; ++chat.pending;
+    const sending = chat.writer.then(async () => {
+        for (let begin = 0; begin < text.length;) {
+            if (chat.closed) return false;
+            let end = Math.min(begin + 524288, text.length);
+            if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) --end;
+            await chat.$.process.send({ token: chat.token, text: text.slice(begin, end) });
+            begin = end;
+        }
+        return true;
+    }).catch(() => { chat.stop(); return false; }).finally(() => { chat.pending_bytes -= size; --chat.pending; });
+    chat.writer = sending; return sending;
+}
+
+function chat_state(current) {
+    if (!current.chat) return;
+    void chat_send(current.chat, { kind: 'state', input_available: !current.busy,
+        ...(current.busy ? { input_reason: 'claude_turn_busy' } : {}) });
+}
+
+async function chat_snapshot($, current) {
+    const chat = current.chat;
+    if (!chat || chat.closed || chat.snapshotting || chat.appending || !chat.needs_snapshot) return;
+    chat.snapshotting = true;
+    const revision = chat.native_revision;
+    try {
+        if (!await matches_activation($, current)) { chat.stop(); return; }
+        const rows = await $.session.messages({ as: 'api', last: 4096 });
+        // The API form has no UUID or cursor. An append racing the finite
+        // snapshot cannot be safely overlaid by content: wait for the next
+        // native boundary, then acquire once more. Never infer duplicate rows.
+        const matches = await matches_activation($, current);
+        if (chat.closed || !matches || revision !== chat.native_revision || chat.appending) return;
+        if (!Array.isArray(rows)) { chat.stop(); return; }
+        // Queue the accepted snapshot before enabling append forwarding, with
+        // no await between them. Later commits follow that exact snapshot in
+        // the ordered writer even while its bytes are still in flight.
+        const sent = chat_send(chat, { kind: 'snapshot', rows });
+        chat.needs_snapshot = false; chat.ready = true;
+        if (await sent) chat_state(current);
+    } catch { chat.stop(); }
+    finally { chat.snapshotting = false; }
+}
+
+async function chat_command($, current, chat, command) {
+    if (command.command === 'ready') return;
+    if (command.command === 'view') {
+        if (command.attached) chat.views.add(command.stream_id);
+        else chat.views.delete(command.stream_id);
+        if (!chat.views.size) for (const pending of chat.permissions.values())
+            if (!pending.claimed) pending.finish();
+        return;
+    }
+    if (!/^[0-9a-f]{32}$/.test(command.id ?? '')) { chat.stop(); return; }
+    let result;
+    try {
+        if (chat.closed || current.chat !== chat || !await matches_activation($, current) || !chat.views.has(command.stream_id))
+            result = { disposition: 'unavailable', reason: 'claude_native_session_changed' };
+        else if (command.command === 'respond') {
+            const pending = chat.permissions.get(command.payload?.request_id);
+            if (!pending || pending.claimed || !['allow', 'deny'].includes(command.payload?.decision))
+                result = { disposition: 'rejected', reason: 'claude_native_request_resolved' };
+            else {
+                // The callback is claimed synchronously. A later view detach,
+                // timeout or presentation reset cannot then offer terminal
+                // fallback. No native post-hook acceptance ACK is available.
+                pending.claimed = true;
+                pending.finish({ decision: { behavior: command.payload.decision } });
+                result = { disposition: 'uncertain', reason: 'claude_native_answer_returned_without_ack' };
+            }
+        } else result = { disposition: 'rejected', reason: 'claude_native_operation_invalid' };
+    } catch { result = { disposition: 'uncertain', reason: 'claude_native_dispatch_uncertain' }; }
+    await chat_send(chat, { kind: 'reply', id: command.id, result });
+}
+
+async function chat_read($, current, chat) {
+    let buffer = '';
+    try {
+        while (!chat.closed && current === activation) {
+            const piece = await $.process.read({ token: chat.token });
+            if (piece.exit) break;
+            if (piece.stream !== 'stdout') continue;
+            if (typeof piece.text !== 'string') throw new Error('native_chat_text_unavailable');
+            buffer += piece.text;
+            if (new TextEncoder().encode(buffer).length > 524288) throw new Error('native_chat_command_capacity');
+            for (;;) {
+                const at = buffer.indexOf('\n'); if (at < 0) break;
+                const line = buffer.slice(0, at); buffer = buffer.slice(at + 1);
+                const command = JSON.parse(line);
+                // A prompt may await native admission. Keep reading view detach
+                // and permission commands while that one operation is pending.
+                if (++chat.commands > 32) throw new Error('native_chat_command_capacity');
+                void chat_command($, current, chat, command).catch(() => chat.stop()).finally(() => --chat.commands);
+            }
+        }
+    } catch { /* A missing ordered pipe retires this native projection. */ }
+    chat.stop();
+}
+
+async function start_chat($, current) {
+    if (current.chat || current !== activation || !current.binding || !interactive ||
+        !['open', 'send', 'read', 'close'].every(name => typeof $.process[name] === 'function') ||
+        typeof $.session.messages !== 'function') return;
+    const chat = { $, closed: false, token: undefined, writer: Promise.resolve(), pending: 0, pending_bytes: 0,
+        views: new Set(), permissions: new Map(), serial: 0, commands: 0, native_revision: 0, appending: 0,
+        needs_snapshot: true, snapshotting: false, ready: false,
+        stop() {
+            if (chat.closed) return; chat.closed = true;
+            for (const pending of chat.permissions.values()) if (!pending.claimed) pending.finish();
+            if (chat.token) void $.process.close({ token: chat.token }).catch(() => {});
+        } };
+    current.chat = chat;
+    try {
+        const opened = await $.process.open({ argv: ['node', `${$.plugin.root}/scripts/logonomic-chat.cjs`, directory] });
+        chat.token = opened.token;
+        if (chat.closed || current !== activation) { await $.process.close({ token: chat.token }); return; }
+        void chat_read($, current, chat);
+        await chat_send(chat, { kind: 'init', ...current.binding });
+        await chat_snapshot($, current);
+    } catch { chat.stop(); }
+}
+
+async function chat_permission($, event, next) {
+    const current = activation, chat = current.chat;
+    if (!chat || chat.closed || !chat.ready || !chat.views.size || event.agent_id ||
+        event.session_id !== current.session_id || !await matches_activation($, current)) return next(event);
+    if (chat.closed || current.chat !== chat || current !== activation || !chat.views.size) return next(event);
+    const id = 'permission:' + ++chat.serial;
+    if (chat.permissions.size >= 128) return next(event);
+    let resolve, finished = false;
+    const decision = new Promise(done => { resolve = done; });
+    const pending = { claimed: false, finish(value) { if (!finished) { finished = true; resolve(value); } } };
+    chat.permissions.set(id, pending);
+    const abort = () => { if (!pending.claimed) pending.finish(); };
+    const duration = Math.max(0, Math.min(45000, (next.budget?.remainingMs ?? 46000) - 1000));
+    const timer = $.clock.after(duration, abort);
+    next.signal?.addEventListener('abort', abort, { once: true });
+    if (next.signal?.aborted) abort();
+    try {
+        if (!await chat_send(chat, { kind: 'permission', id, tool_name: event.tool_name,
+            tool_input: event.tool_input, ...(event.mcp_server ? { mcp_server: event.mcp_server } : {}) })) abort();
+        const answer = await decision;
+        // Retire before entering the native dialog so an old form cannot claim
+        // a callback now owned by the terminal. Rich dispatch never falls back.
+        void chat_send(chat, { kind: 'retire', id });
+        return answer ?? next(event);
+    } finally {
+        timer?.cancel(); next.signal?.removeEventListener('abort', abort); chat.permissions.delete(id);
+    }
+}
+
 async function admission($, request, current) {
     const human = request.operation === 'chat-submit';
     const refused = human ? 'rejected' : 'deferred';
     if (human && (!/^[0-9a-f]{32}$/.test(request.payload.message_id) ||
         typeof request.payload.text !== 'string' || request.payload.text.length === 0 ||
-        request.payload.text.includes('\0') || new TextEncoder().encode(request.payload.text).length > 49152))
+        request.payload.text.includes('\0') || new TextEncoder().encode(request.payload.text).length > 131072))
     {
         return { disposition: 'rejected', reason: 'claude_chat_input_invalid' };
+    }
+    if (human && (!current.chat || current.chat.closed || !current.chat.views.has(request.payload.stream_id))) {
+        return { disposition: 'unavailable', reason: 'claude_native_chat_closed' };
     }
     if (!current.active || !current.binding || !await matches_activation($, current) ||
         request.payload.session.provider_session_id !== current.session_id ||
@@ -196,6 +363,9 @@ async function admission($, request, current) {
     if ((await $.prompt.read()).text !== '') return { disposition: refused, reason: 'claude_prompt_draft' };
     if (!current.active || !await matches_activation($, current)) {
         return { disposition: 'unavailable', reason: 'claude_native_session_changed' };
+    }
+    if (human && (!current.chat || current.chat.closed || !current.chat.views.has(request.payload.stream_id))) {
+        return { disposition: 'unavailable', reason: 'claude_native_chat_closed' };
     }
     return null;
 }
@@ -240,6 +410,7 @@ async function listen($, current) {
                 if (current !== activation || !current.active) return;
                 current.binding = binding;
                 await claim_model_sequence($, current);
+                await start_chat($, current);
             }
             const request = await bridge($, 'listen', undefined, current.binding);
             if (current !== activation || !current.active) return;
@@ -259,7 +430,25 @@ export function register(on) {
         // cannot adopt a later activation or overwrite a newer model switch.
         const current = activation;
         const captured = capture_model(current);
-        const result = yield* next(event);
+        const chat = current.chat;
+        const stream_id = `step:${event.turnId}:${event.index}`;
+        if (chat && !event.agentId) { chat.step = { stream_id, turn_id: event.turnId }; chat.turn_id = event.turnId; }
+        const source = next(event);
+        let completed = false, result;
+        try {
+            for (;;) {
+                const piece = await source.next();
+                if (piece.done) { completed = true; result = piece.value; break; }
+                // Opaque engine handles are never serialized or interpreted.
+                // Every native item is yielded unchanged and in original order.
+                if (chat?.ready && !event.agentId && piece.value.kind !== 'engine')
+                    void chat_send(chat, { kind: 'chunk', stream_id, turn_id: event.turnId, chunk: piece.value });
+                yield piece.value;
+            }
+        } finally {
+            if (!completed) await source.return?.();
+            if (chat?.ready && !event.agentId) void chat_send(chat, { kind: 'step-end', stream_id, failed: !completed });
+        }
         if (!next.signal?.aborted && result.stopReason !== 'compaction') {
             try {
                 queue_model($, current, captured, event.agentId ?? '', result.usage?.model,
@@ -269,6 +458,45 @@ export function register(on) {
         }
         return result;
     });
+    on('session.append', async ($, event, next) => {
+        const current = activation, chat = current.chat;
+        if (!chat || event.agentId || event.door === 'queue') return next(event);
+        ++chat.native_revision; ++chat.appending;
+        try {
+            const result = await next(event);
+            if (!chat.closed && !chat.needs_snapshot && current === activation && !next.signal?.aborted && result.uuid && result.message) {
+                const step = chat.step;
+                void chat_send(chat, { kind: 'append', uuid: result.uuid, message: result.message,
+                    ...(chat.turn_id ? { turn_id: chat.turn_id } : {}),
+                    ...(step && event.door === 'response' ? { stream_id: step.stream_id } : {}) });
+            }
+            return result;
+        } finally { ++chat.native_revision; --chat.appending; }
+    });
+    on('session.load', async ($, event, next) => {
+        const current = activation, chat = current.chat;
+        const result = await next(event);
+        if (result.id && chat && current === activation && !chat.closed) {
+            if (result.id !== current.session_id) chat.stop();
+            else {
+                ++chat.native_revision; chat.needs_snapshot = true; chat.ready = false; chat.step = undefined;
+                await chat_send(chat, { kind: 'invalidate' });
+                await chat_snapshot($, current);
+            }
+        }
+        return result;
+    });
+    on('classic.PostCompact', async ($, event, next) => {
+        const current = activation, chat = current.chat;
+        const result = await next(event);
+        if (chat && !event.agent_id && !chat.closed && current === activation) {
+            ++chat.native_revision; chat.needs_snapshot = true; chat.ready = false; chat.step = undefined;
+            await chat_send(chat, { kind: 'invalidate' });
+            await chat_snapshot($, current);
+        }
+        return result;
+    });
+    on('classic.PermissionRequest', chat_permission);
     on('classic.PostModelSwitch', async ($, event, next) => {
         const current = activation;
         const captured = capture_model(current);
@@ -347,8 +575,12 @@ export function register(on) {
         // callback must not delete a successor's registration after a switch.
         return next(event);
     });
-    on('turn.start', ($, event, next) => {
-        if (!event.agentId) activation.busy = true;
+    on('turn.start', async ($, event, next) => {
+        if (!event.agentId) {
+            activation.busy = true; chat_state(activation);
+            if (activation.chat) { activation.chat.turn_id = event.turnId; activation.chat.step = undefined; }
+            await chat_snapshot($, activation);
+        }
         return next(event);
     });
     on('turn.complete', async ($, event, next) => {
@@ -358,9 +590,12 @@ export function register(on) {
             catch { /* A missing native identity cannot own a measurement. */ }
             current.busy = false;
             current.paused = event.reason !== 'answer';
+            if (current.chat) { current.chat.turn_id = undefined; current.chat.step = undefined; }
+            chat_state(current);
         }
         const result = await next(event);
         if (!event.agentId && current.session_id && !next.signal?.aborted) {
+            await chat_snapshot($, current);
             try {
                 // Classic Stop hooks precede this native completion. Their ACK
                 // may already have retried while we were still busy. Publish a

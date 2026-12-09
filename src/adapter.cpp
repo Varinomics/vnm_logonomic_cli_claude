@@ -26,8 +26,6 @@
 #include <unistd.h>
 #endif
 
-#include <vnm_filesystem_observation.h>
-
 #include <exception>
 #include <filesystem>
 #include <optional>
@@ -172,8 +170,7 @@ int main()
         {addon::k_quota_failure_capability_id, addon::k_quota_failure_version},
         {addon::k_quota_cost_capability_id, addon::k_quota_cost_version},
     };
-    const auto observation_service = std::make_shared<vnm::filesystem_observation::Service>();
-    claude::Chat_provider chat(observation_service);
+    claude::Chat_provider chat;
     addon::Adapter_runtime runtime(std::move(options));
     runtime.set_invoke_handler([&](addon::Invocation_context& context) { invoke(context, package_root, chat); });
     return runtime.run();

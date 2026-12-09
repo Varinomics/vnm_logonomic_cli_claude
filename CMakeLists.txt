@@ -175,7 +175,10 @@ if(BUILD_TESTING)
     add_executable(claude_chat_tests tests/claude_chat_tests.cpp)
     target_link_libraries(claude_chat_tests PRIVATE claude_provider)
     claude_target(claude_chat_tests)
-    add_test(NAME claude_chat_tests COMMAND claude_chat_tests)
+    add_dependencies(claude_chat_tests claude_package)
+    find_program(CLAUDE_NODE_EXECUTABLE node)
+    add_test(NAME claude_chat_tests COMMAND claude_chat_tests "${CLAUDE_NODE_EXECUTABLE}"
+        "${CLAUDE_PACKAGE_DIRECTORY}/assets/claude-hooks/scripts/logonomic-chat.cjs")
     set_tests_properties(claude_chat_tests PROPERTIES TIMEOUT 30 LABELS "protocol;session-chat")
     add_executable(claude_contract_tests tests/claude_contract_tests.cpp)
     target_link_libraries(claude_contract_tests PRIVATE claude_provider)
@@ -249,7 +252,6 @@ if(BUILD_TESTING)
         "${CLAUDE_PACKAGE_DIRECTORY}" --platform "${CLAUDE_PLATFORM}")
     add_test(NAME claude_package_conformance COMMAND logonomic_cli_addon_conformance
         "${CLAUDE_PACKAGE_DIRECTORY}")
-    find_program(CLAUDE_NODE_EXECUTABLE node)
     if(CLAUDE_NODE_EXECUTABLE)
         add_test(NAME claude_wake_transport_tests COMMAND "${CLAUDE_NODE_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/claude_wake_transport_tests.cjs"
@@ -273,8 +275,8 @@ if(BUILD_TESTING)
         set_tests_properties(claude_activation_hook_tests PROPERTIES TIMEOUT 30)
         add_test(NAME claude_chat_hook_tests COMMAND "${CLAUDE_NODE_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/claude_chat_hook_tests.mjs"
-            "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-hooks/hooks/wake.js"
-            "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-wake-dispatch/hooks/submit.js")
+            "${CLAUDE_PACKAGE_DIRECTORY}/assets/claude-hooks/hooks/wake.js"
+            "${CLAUDE_PACKAGE_DIRECTORY}/assets/claude-hooks/scripts/logonomic-chat.cjs")
         set_tests_properties(claude_chat_hook_tests PROPERTIES TIMEOUT 30)
     else()
         message(WARNING "Node is unavailable: claude_hook_contract_tests cannot qualify this package and will fail. Use BUILD_TESTING=OFF for a package-only build.")

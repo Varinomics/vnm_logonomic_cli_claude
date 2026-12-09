@@ -50,8 +50,16 @@ async function listen($, current) {
             {
                 // The dependent guard reads the exact active request at native
                 // admission, after any native queue wait, and may drop it.
-                result = await $.prompt.submit({ text: request.operation === 'chat-submit'
-                    ? request.payload.text : request.payload.instruction });
+                try {
+                    result = await $.prompt.submit(request.operation === 'chat-submit'
+                        ? { text: request.payload.text, asUser: true, wait: false }
+                        : { text: request.payload.instruction });
+                } catch {
+                    // This is a private receipt, not a native hook result. A
+                    // failed return cannot prove the prompt was never admitted,
+                    // and must not strand the guarded callback or replay it.
+                    result = { unknown: true };
+                }
             }
             await bridge($, 'native-reply', request.id, result);
         }
