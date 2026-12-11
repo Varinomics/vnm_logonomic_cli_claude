@@ -109,12 +109,15 @@ configure_file(package/logonomic-cli-addon.json.in generated/logonomic-cli-addon
 set(CLAUDE_QTBASE_SOURCE "" CACHE PATH "qtbase source matching the selected runtime (notices)")
 set(CLAUDE_RUNTIME_NOTICES_DIRECTORY "" CACHE PATH "External runtime notices by library filename")
 set(CLAUDE_LINUX_RUNTIME_MATERIAL "" CACHE FILEPATH "Selected Qt/runtime input provenance")
+get_target_property(claude_sdk_source logonomic_cli_addon_sdk::sdk SOURCE_DIR)
 logonomic_cli_addon_add_qt_package(claude_package logonomic.cli.claude CLAUDE_PACKAGE_DIRECTORY
     ADAPTER claude_adapter HELPERS claude_helper claude_launch_bridge
     QTBASE_SOURCE "${CLAUDE_QTBASE_SOURCE}"
     RUNTIME_NOTICES "${CLAUDE_RUNTIME_NOTICES_DIRECTORY}"
     LINUX_RUNTIME_MATERIAL "${CLAUDE_LINUX_RUNTIME_MATERIAL}"
     EXTRA_FILES LICENSE notices/LICENSE
+        "${claude_sdk_source}/runtime/session_chat_native_endpoint.mjs"
+            assets/claude-hooks/scripts/session_chat_native_endpoint.mjs
     INDEX_ARGUMENTS
         --third-party assets/claude.svg notices/lobe_icons_mit.txt provenance/lobe_icons.json)
 

@@ -39,6 +39,7 @@ const submissions = new Set();
 const rows = new Map(), permissions = new Map(), resources = new Map(), resource_keys = new Map();
 let binding, server, registered = false, available = false, disposed = false, generation = 0, request_revision = 0;
 let resource_bytes = 0, input_available = true, input_reason = '';
+let native_chat_record_changes;
 
 function native(value) {
     const encoded = JSON.stringify(value) + '\n';
@@ -143,21 +144,8 @@ function publish(view, reset = false, content, asks) {
     const changes = [], ids = new Set(content.map(item => item.id)), ask_ids = new Set(asks.map(item => item.id));
     for (const id of view.order) if (!ids.has(id)) changes.push({ kind: 'remove', id });
     for (const id of view.requests.keys()) if (!ask_ids.has(id)) changes.push({ kind: 'request_remove', id });
-    const next = new Map();
-    for (const [index, source] of content.entries()) {
-        const item = copy(source), prior = view.records.get(item.id), after_id = index ? content[index - 1].id : '';
-        item.revision = prior?.revision ?? 1;
-        const moved = view.order[view.order.indexOf(item.id) - 1] !== (after_id || undefined);
-        if (!prior || moved || JSON.stringify(prior) !== JSON.stringify(item)) {
-            if (prior) ++item.revision;
-            const delta = prior && item.text.startsWith(prior.text) ? item.text.slice(prior.text.length) : '';
-            if (!moved && delta && Buffer.byteLength(delta) <= 16384 &&
-                JSON.stringify({ ...prior, text: '', revision: 0 }) === JSON.stringify({ ...item, text: '', revision: 0 }))
-                changes.push({ kind: 'append_text', id: item.id, revision: item.revision, text: delta });
-            else changes.push({ kind: 'upsert', record: item, after_id });
-        }
-        next.set(item.id, item);
-    }
+    const projected = native_chat_record_changes(content, view.records, view.order);
+    changes.push(...projected.changes);
     for (const item of asks) if (JSON.stringify(view.requests.get(item.id)) !== JSON.stringify(item))
         changes.push({ kind: 'request_upsert', request: item });
     const added = [];
@@ -167,7 +155,7 @@ function publish(view, reset = false, content, asks) {
         write(view.socket, { sequence: ++view.sequence, ...(reset ? { reset: true } : {}), changes, resources: added, state: value });
         view.state = value;
     }
-    view.records = next; view.order = content.map(item => item.id); view.requests = new Map(asks.map(item => [item.id, copy(item)]));
+    view.records = projected.records; view.order = projected.order; view.requests = new Map(asks.map(item => [item.id, copy(item)]));
 }
 function publish_all(reset = false) {
     try {
@@ -435,6 +423,7 @@ process.stdout.on('error', () => shutdown('claude_native_pipe_unavailable'));
 (async () => {
     const decoder = new StringDecoder('utf8'); let buffer = '';
     try {
+        ({ native_chat_record_changes } = await import('./session_chat_native_endpoint.mjs'));
         for await (const chunk of process.stdin) {
             buffer += decoder.write(chunk);
             if (Buffer.byteLength(buffer) > max_frame) throw new Error('claude_native_frame_capacity');

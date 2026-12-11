@@ -9,6 +9,7 @@
       "assets/claude-hooks/types/index.d.ts",
       "assets/claude-hooks/scripts/logonomic-wake.cjs",
       "assets/claude-hooks/scripts/logonomic-chat.cjs",
+      "assets/claude-hooks/scripts/session_chat_native_endpoint.mjs",
       "assets/claude-wake-dispatch/.claude-plugin/plugin.json",
       "assets/claude-wake-dispatch/hooks/hooks.json",
       "assets/claude-wake-dispatch/hooks/submit.js",
