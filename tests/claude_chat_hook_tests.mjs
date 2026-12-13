@@ -7,7 +7,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -134,8 +134,9 @@ const $ = {
             return { exitCode: 0, stdout: '{}', stderr: '' };
         },
         open: async ({ argv }) => {
-            assert.deepEqual(argv, ['node', helper, root]);
-            child = spawn(process.execPath, [helper, root], { stdio: ['pipe', 'pipe', 'pipe'] }); children.push(child);
+            const [program, script, ...args] = argv;
+            assert.deepEqual([program, script.replaceAll('/', sep), ...args], ['node', helper, root]);
+            child = spawn(process.execPath, [script, ...args], { stdio: ['pipe', 'pipe', 'pipe'] }); children.push(child);
             pieces = new Pieces(); child_token = { child: children.length };
             let observed = ''; const decoder = new StringDecoder('utf8');
             child.stdout.on('data', bytes => {
