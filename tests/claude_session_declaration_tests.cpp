@@ -1,8 +1,11 @@
+#include <logonomic_cli_addon/capability_ids.h>
 #include <logonomic_cli_addon/package_source.h>
+#include <logonomic_cli_addon/session_chat.h>
 #include <logonomic_cli_addon/session_contracts.h>
 #include <logonomic_cli_addon/sidecar.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -22,9 +25,9 @@ void require(bool condition, const std::string& message)
     if (!condition) throw std::runtime_error(message);
 }
 
-addon::Purposes_declaration read_declaration(const fs::path& package, const std::string& capability)
+addon::Json_value read_payload(const fs::path& package, const std::string& capability, std::uint16_t version)
 {
-    const auto path = package / addon::sidecar_relative_path(capability, 3);
+    const auto path = package / addon::sidecar_relative_path(capability, version);
     std::ifstream input(path, std::ios::binary);
     require(input.is_open(), capability + ": cannot read packaged sidecar");
     const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
@@ -32,12 +35,17 @@ addon::Purposes_declaration read_declaration(const fs::path& package, const std:
     addon::Contract_failure failure;
     const auto sidecar = addon::parse_sidecar(bytes, &failure);
     require(sidecar.has_value(), capability + ": " + failure.reason_code + ": " + failure.detail);
-    require(sidecar->capability_id == capability && sidecar->version == 3,
+    require(sidecar->capability_id == capability && sidecar->version == version,
         capability + ": packaged sidecar identity mismatch");
+    return sidecar->payload;
+}
 
+addon::Purposes_declaration read_declaration(const fs::path& package, const std::string& capability)
+{
     // The host decodes the whole declaration before admitting either purpose.
     // Package envelope validation alone does not establish this contract.
-    const auto declaration = addon::decode_purposes_declaration(sidecar->payload, &failure);
+    addon::Contract_failure failure;
+    const auto declaration = addon::decode_purposes_declaration(read_payload(package, capability, 3), &failure);
     require(declaration.has_value(), capability + ": " + failure.reason_code + ": " + failure.detail);
     for (const auto purpose : {addon::Structured_purpose::READ_ONLY_REVIEW, addon::Structured_purpose::IMPLEMENTATION}) {
         require(std::find(declaration->purposes.begin(), declaration->purposes.end(), purpose) !=
@@ -59,6 +67,9 @@ int main(int argc, char** argv)
         const bool dependency_valid = addon::validate_delegated_session_dependency(delegated, &structured, &failure);
         require(dependency_valid,
             "Packaged session dependency: " + failure.reason_code + ": " + failure.detail);
+        const auto chat = read_payload(package, addon::k_session_chat_capability_id, addon::k_session_chat_version);
+        const auto declaration = addon::decode_session_chat_declaration(chat, &failure);
+        require(declaration.has_value(), "session-chat: " + failure.reason_code + ": " + failure.detail);
         std::cout << "PASS: packaged Claude session declarations satisfy SDK decoding and dependency admission\n";
         return 0;
     }
