@@ -88,8 +88,8 @@ controlled activation, module reload and completion races. The existing
 continuation, context, and activation tests cover neighboring behavior.
 
 `claude_model_mod.test.ts` runs in Claude's actual plugin engine with scripted
-native response, roster, and subprocess boundaries. Copy it beside the candidate
-plugin and run `claude plugin test <candidate-plugin-directory>`. This qualifies
+native response, roster, and subprocess boundaries. `claude_native_mod_tests`
+runs it against the built package with the installed Claude Code. This qualifies
 native hook dispatch and production module behavior, not a real model service,
 a complete interactive child run, or the Logonomic UI.
 

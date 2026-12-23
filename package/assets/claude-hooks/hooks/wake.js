@@ -174,7 +174,7 @@ function chat_send(chat, value) {
             if (chat.closed) return false;
             let end = Math.min(begin + 524288, text.length);
             if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) --end;
-            await chat.$.process.send({ token: chat.token, text: text.slice(begin, end) });
+            await chat.send(text.slice(begin, end));
             begin = end;
         }
         return true;
@@ -267,13 +267,16 @@ async function chat_read($, current, chat) {
     chat.stop();
 }
 
+// Claude refuses to load the whole module, wake and model reporting included, if
+// $ is stored in a value or one of its members is read without a call. The chat
+// therefore reaches its child through closures, and an unavailable native call
+// ends the chat in the catch below instead of being tested for.
 async function start_chat($, current) {
-    if (current.chat || current !== activation || !current.binding || !interactive ||
-        !['open', 'send', 'read', 'close'].every(name => typeof $.process[name] === 'function') ||
-        typeof $.session.messages !== 'function') return;
-    const chat = { $, closed: false, token: undefined, writer: Promise.resolve(), pending: 0, pending_bytes: 0,
+    if (current.chat || current !== activation || !current.binding || !interactive) return;
+    const chat = { closed: false, token: undefined, writer: Promise.resolve(), pending: 0, pending_bytes: 0,
         views: new Set(), permissions: new Map(), serial: 0, commands: 0, native_revision: 0, appending: 0,
         needs_snapshot: true, snapshotting: false, ready: false,
+        send(text) { return $.process.send({ token: chat.token, text }); },
         stop() {
             if (chat.closed) return; chat.closed = true;
             for (const pending of chat.permissions.values()) if (!pending.claimed) pending.finish();
@@ -473,7 +476,10 @@ export function register(on) {
             return result;
         } finally { ++chat.native_revision; --chat.appending; }
     });
-    on('session.load', async ($, event, next) => {
+    // Claude also refuses the whole module over an event it does not know by name,
+    // and an older one has no session.load. A pattern loads in both.
+    on('session.*', async ($, event, next) => {
+        if (next.event !== 'session.load') return next(event);
         const current = activation, chat = current.chat;
         const result = await next(event);
         if (result.id && chat && current === activation && !chat.closed) {

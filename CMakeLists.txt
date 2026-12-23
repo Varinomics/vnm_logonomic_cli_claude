@@ -255,7 +255,16 @@ if(BUILD_TESTING)
         "${CLAUDE_PACKAGE_DIRECTORY}" --platform "${CLAUDE_PLATFORM}")
     add_test(NAME claude_package_conformance COMMAND logonomic_cli_addon_conformance
         "${CLAUDE_PACKAGE_DIRECTORY}")
+    add_test(NAME claude_native_mod_tests COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/claude_native_mod_tests.py"
+        --assets "${CLAUDE_PACKAGE_DIRECTORY}/assets")
+    set_tests_properties(claude_native_mod_tests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77 LABELS "native-claude")
     if(CLAUDE_NODE_EXECUTABLE)
+        add_test(NAME claude_mod_source_tests COMMAND "${CLAUDE_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/claude_mod_source_tests.mjs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-hooks/hooks/wake.js"
+            "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-wake-dispatch/hooks/submit.js")
+        set_tests_properties(claude_mod_source_tests PROPERTIES TIMEOUT 30)
         add_test(NAME claude_wake_transport_tests COMMAND "${CLAUDE_NODE_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/claude_wake_transport_tests.cjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/package/assets/claude-hooks/scripts/logonomic-wake.cjs")

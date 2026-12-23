@@ -26,6 +26,23 @@ The embedded package build does not register these standalone test suites.
 the distinct failure codes and complete descriptions. The filesystem resume
 entry also checks the missing-conversation description.
 
+`claude_native_mod_tests` has the installed Claude Code validate the packaged
+Mods and run the `*_mod.test.ts` files in its own Mod engine, in a temporary
+profile and without an account. `claude_chat_mod.test.ts` is left out before Claude
+Code 2.1.336, which has no held child process. Without a `claude` command on `PATH`
+the entry is skipped, and the skip leaves it open whether Claude loads the Mods.
+`claude_mod_source_tests` then still checks this repository's stricter spelling rule
+for `$`. It covers only one of the reasons for which Claude can refuse a module.
+
+An older Claude Code refuses a whole module over one event name it does not know.
+After every change to a Mod, run the native entry with the current Claude Code and
+with an older one, for example 2.1.322:
+
+```sh
+python tests/claude_native_mod_tests.py --assets package/assets
+python tests/claude_native_mod_tests.py --assets package/assets --claude <path of the older claude>
+```
+
 On Windows, the standalone build also registers `claude_native_path_tests`,
 `claude_native_resume_path_tests` and `claude_native_export_path_tests`, which
 run the packaged adapter against long and extended-length Windows paths.

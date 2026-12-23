@@ -83,13 +83,14 @@ const dispatcher_handlers = new Map();
 const dispatcher = await import('data:text/javascript;base64,' + Buffer.from(dispatcher_source).toString('base64'));
 dispatcher.register((name, handler) => dispatcher_handlers.set(name, handler));
 async function emit(name, event, next = async value => value) {
-    const entry = handlers.get(name); assert(entry, 'production native hook is missing: ' + name);
+    const entry = handlers.get(name) ?? handlers.get(name.replace(/\..*/, '.*'));
+    assert(entry, 'production native hook is missing: ' + name);
     let result;
     const forward = value => {
         if (forward.called) return result;
         forward.called = true; result = next(value); return result;
     };
-    Object.assign(forward, { called: false, signal: next.signal, budget: next.budget });
+    Object.assign(forward, { called: false, event: name, signal: next.signal, budget: next.budget });
     try { return await entry.handler($, event, forward); }
     catch (error) { if (!entry.catcher) throw error; return entry.catcher($, event, forward); }
 }

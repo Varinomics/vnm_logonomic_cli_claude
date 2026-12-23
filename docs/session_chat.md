@@ -4,7 +4,9 @@
 selection. Preparation reserves private launch storage. The existing authenticated
 SessionStart supplies the native identity and transition, then the managed Mods
 module holds one `scripts/logonomic-chat.cjs` child through public
-`$.process.open/send/read/close`. Only a validated native snapshot publishes its
+`$.process.open/send/read/close`, which Claude Code provides from 2.1.336. In an
+earlier Claude Code the chat is unavailable and the module's wake, model and
+context reporting is unaffected. Only a validated native snapshot publishes its
 loopback registration. The C++ provider consumes the SDK's finite native bridge;
 the provider owns all Claude APIs and projection semantics.
 
@@ -12,9 +14,10 @@ The chat selection never follows terminal navigation implicitly. A native
 resume/clear/branch that changes the loaded conversation ends the old child and
 subscription. The user can explicitly select the newly loaded conversation.
 Claude's public loaded-conversation API does not provide a holder that keeps an
-unloaded conversation independently live. Rewind within the same native identity
-resets its ordered content and resource authority. The native process, module
-reload/unload, child-pipe loss and session exit all end that child's authority.
+unloaded conversation independently live. `/rewind` with `Restore conversation`
+keeps the native identity and the child, and resets the ordered content and
+resource authority. The native process, module reload/unload, child-pipe loss and
+session exit all end that child's authority.
 
 ## Native content and history
 
@@ -97,10 +100,25 @@ deterministic native pipe messages. `claude_chat_hook_tests` runs the packaged
 production Mods module and helper with deterministic public native callbacks.
 They cover opaque media, original chunk identity/order, committed UUID replacement,
 snapshot races, typed approvals, pre/post-dispatch detach, draft preservation,
-lost receipts and native activation exit. They do **not** execute stock Claude's
-interactive Mods runtime. A stock-runtime smoke test must separately load the
-packaged module, attach chat, change native conversation and verify teardown;
-model-generated content and real permission dialogs add further native evidence.
+lost receipts and native activation exit. They do **not** show that Claude loads
+the module. `claude_native_mod_tests` does: it validates both packaged Mods with
+the installed Claude Code and runs the `*_mod.test.ts` files, including
+`claude_chat_mod.test.ts`, in Claude's own Mod engine with a scripted child. That
+engine does not implement `session.load`, so these tests do not cover its hook.
+
+A stock-runtime smoke test must separately load the packaged module in an
+interactive session, attach chat and then:
+
+1. `/rewind` to an earlier message and choose `Restore conversation`. The view must
+   lose the removed messages while the same helper process keeps running. Only this
+   step checks the `session.load` hook in Claude: `/clear`, `/resume` and `/branch`
+   renew the chat through session end and start, even if that hook is dead.
+2. Clear Claude's input, where it has put the removed message back, and send a chat
+   message. Until the input is empty, chat messages are refused as
+   `claude_prompt_draft`.
+3. Change the native conversation, for example with `/clear`, and verify teardown.
+
+Model-generated content and real permission dialogs add further native evidence.
 
 Native API references:
 
