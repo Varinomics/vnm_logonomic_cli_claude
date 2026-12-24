@@ -30,7 +30,7 @@ native start/completion boundary. Events are never merged by guessed text equali
 
 The existing `turn.step` generator forwards every native chunk unchanged and in
 order. It separately publishes visible text, thinking, tool starts, partial tool
-arguments and stop state. Opaque engine chunks pass through untouched. The
+arguments up to 16 KiB and stop state. Opaque engine chunks pass through untouched. The
 `session.append` hook observes `next(event)`'s committed UUID and intact final
 blocks. A committed response replaces its provisional streamed message. The
 native `queue` door is not a stored conversation row and is excluded.
@@ -92,8 +92,10 @@ requests and 256 resources / 64 MiB. Its private frames and queued writes are
 bounded to 16 MiB. There are at most 128 open views, 4096 used view identities,
 1024 operation IDs per view and 32 pending native commands. Resource reads return
 at most 32 KiB. Closed views reject new mutations, while a known native outcome
-can still settle an already admitted operation. Backpressure or lost event order
-retires the optional source rather than silently skipping content.
+can still settle an already admitted operation. What comes while a pipe or a view
+is still taking an earlier frame goes with the next one, however many events that
+are. Queued writes beyond their bound or lost event order retire the optional
+source rather than silently skipping content.
 
 `claude_chat_tests` runs the real C++ provider and packaged held helper against
 deterministic native pipe messages. `claude_chat_hook_tests` runs the packaged

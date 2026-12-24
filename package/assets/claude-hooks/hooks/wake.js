@@ -158,28 +158,35 @@ function queue_model($, current, captured, agent_id, model, source) {
 
 // The held child ends with this exact native module/activation. These pipes
 // carry events, never transcript paths. The optional writer is bounded so a
-// slow browser cannot hold or rewrite an engine stream chunk.
+// slow browser cannot hold or rewrite an engine stream chunk. What comes while
+// it writes goes with the next write, however many pieces that are.
 function chat_send(chat, value) {
     if (!chat || chat.closed) return Promise.resolve(false);
     let text;
     try { text = JSON.stringify(value) + '\n'; }
     catch { chat.stop(); return Promise.resolve(false); }
     const size = new TextEncoder().encode(text).length;
-    if (size > 16 * 1024 * 1024 || chat.pending_bytes + size > 16 * 1024 * 1024 || chat.pending >= 256) {
+    if (chat.pending_bytes + size > 16 * 1024 * 1024) {
         chat.stop(); return Promise.resolve(false);
     }
-    chat.pending_bytes += size; ++chat.pending;
-    const sending = chat.writer.then(async () => {
-        for (let begin = 0; begin < text.length;) {
+    chat.pending_bytes += size;
+    if (chat.waiting) {
+        chat.waiting.text += text; chat.waiting.size += size;
+        return chat.writer;
+    }
+    const waiting = chat.waiting = { text, size };
+    chat.writer = chat.writer.then(async () => {
+        chat.waiting = undefined;
+        for (let begin = 0; begin < waiting.text.length;) {
             if (chat.closed) return false;
-            let end = Math.min(begin + 524288, text.length);
-            if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) --end;
-            await chat.send(text.slice(begin, end));
+            let end = Math.min(begin + 524288, waiting.text.length);
+            if (end < waiting.text.length && /[\uD800-\uDBFF]/.test(waiting.text[end - 1])) --end;
+            await chat.send(waiting.text.slice(begin, end));
             begin = end;
         }
         return true;
-    }).catch(() => { chat.stop(); return false; }).finally(() => { chat.pending_bytes -= size; --chat.pending; });
-    chat.writer = sending; return sending;
+    }).catch(() => { chat.stop(); return false; }).finally(() => { chat.pending_bytes -= waiting.size; });
+    return chat.writer;
 }
 
 function chat_state(current) {
@@ -273,7 +280,7 @@ async function chat_read($, current, chat) {
 // ends the chat in the catch below instead of being tested for.
 async function start_chat($, current) {
     if (current.chat || current !== activation || !current.binding || !interactive) return;
-    const chat = { closed: false, token: undefined, writer: Promise.resolve(), pending: 0, pending_bytes: 0,
+    const chat = { closed: false, token: undefined, writer: Promise.resolve(), waiting: undefined, pending_bytes: 0,
         views: new Set(), permissions: new Map(), serial: 0, commands: 0, native_revision: 0, appending: 0,
         needs_snapshot: true, snapshotting: false, ready: false,
         send(text) { return $.process.send({ token: chat.token, text }); },

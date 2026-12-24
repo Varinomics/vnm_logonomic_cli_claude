@@ -11,6 +11,7 @@ const { StringDecoder } = require('node:string_decoder');
 const max_state = 8 * 1024 * 1024;
 const max_frame = 16 * 1024 * 1024;
 const max_resources = 64 * 1024 * 1024;
+const max_inline = 16384;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const identity = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\x00-\x20]/.test(value);
 const nonce = value => /^[a-f0-9]{32}$/.test(value ?? '');
@@ -39,7 +40,7 @@ const submissions = new Set();
 const rows = new Map(), permissions = new Map(), resources = new Map(), resource_keys = new Map();
 let binding, server, registered = false, available = false, disposed = false, generation = 0, request_revision = 0;
 let resource_bytes = 0, input_available = true, input_reason = '';
-let native_chat_record_changes;
+let native_chat_record_changes, changed = false;
 
 function native(value) {
     const encoded = JSON.stringify(value) + '\n';
@@ -73,7 +74,7 @@ function resource(content, mime_type) {
 }
 function structured(target, value) {
     const encoded = JSON.stringify(value);
-    if (Buffer.byteLength(encoded) > 16384) target.data_resource = resource(encoded, 'application/json');
+    if (Buffer.byteLength(encoded) > max_inline) target.data_resource = resource(encoded, 'application/json');
     else target.data = value;
     return target;
 }
@@ -102,10 +103,12 @@ function records() {
     for (const row of rows.values()) {
         for (const [index, value] of row.message.content.entries()) {
             if (!object(value) || typeof value.type !== 'string') throw new Error('claude_native_block_invalid');
+            // The place of a block that is a message of its own by now.
+            if (value.type === 'text' && !value.text) continue;
             if (value.type === 'text' || value.type === 'thinking') {
                 const { text, thinking, ...metadata } = value;
                 result.push(structured(block(row, index, value.type === 'text' ? 'markdown' : 'reasoning',
-                    value.type === 'text' ? value.text ?? '' : value.thinking ?? ''), { native: metadata }));
+                    value.type === 'text' ? value.text : value.thinking ?? ''), { native: metadata }));
             } else if (value.type === 'tool_use' || value.type === 'server_tool_use') {
                 result.push(structured(block(row, index, 'tool_call', '', { label: label(value.name),
                     tool_call_id: value.id ?? '' }), { input: value.input ?? {},
@@ -137,9 +140,9 @@ function state() {
         input_available: available && input_available, ...(!available || !input_available
             ? { input_reason: input_reason || 'claude_native_history_unavailable' } : {}) };
 }
-function publish(view, reset = false, content, asks) {
-    if (view.closed) return;
-    content ??= records(); asks ??= requests();
+function publish(view, content, asks) {
+    const reset = view.reset;
+    view.reset = false;
     if (reset) { view.records.clear(); view.order = []; view.requests.clear(); view.resources.clear(); }
     const changes = [], ids = new Set(content.map(item => item.id)), ask_ids = new Set(asks.map(item => item.id));
     for (const id of view.order) if (!ids.has(id)) changes.push({ kind: 'remove', id });
@@ -157,15 +160,22 @@ function publish(view, reset = false, content, asks) {
     }
     view.records = projected.records; view.order = projected.order; view.requests = new Map(asks.map(item => [item.id, copy(item)]));
 }
-function publish_all(reset = false) {
+// A view that has not taken its last frame yet gets all that changes meanwhile
+// with the next one.
+function publish_all() {
+    changed = false;
     try {
+        if (rows.size > 4096 || bytes([...rows.values()]) > max_state) throw new Error('claude_native_retained_capacity');
+        const waiting = [...views.values()].filter(view => !view.socket.writableNeedDrain);
+        if (!waiting.length) return;
         const content = records(), asks = requests();
-        for (const view of views.values()) publish(view, reset, content, asks);
+        for (const view of waiting) publish(view, content, asks);
     } catch (error) { shutdown(error.message || 'claude_native_projection_unavailable'); }
 }
 function reset_projection() {
     ++generation; rows.clear(); resources.clear(); resource_keys.clear(); resource_bytes = 0;
     for (const request of permissions.values()) request.revision = ++request_revision;
+    for (const view of views.values()) view.reset = true;
 }
 function close_view(view) {
     if (view.closed) return;
@@ -257,12 +267,12 @@ async function dispatch(request, socket, clear_deadline) {
             write(socket, { result: { available: false, reason: 'claude_native_selection_unavailable' } }); socket.end(); return;
         }
         const view = { id: payload.stream_id, socket, authority: authority(request), sequence: 0, receipts: new Map(),
-            records: new Map(), order: [], requests: new Map(), resources: new Set(), pending: 0, closed: false };
-        views.set(view.id, view); socket.once('close', () => { try { close_view(view); } catch { shutdown('claude_native_pipe_unavailable'); } });
+            records: new Map(), order: [], requests: new Map(), resources: new Set(), pending: 0, closed: false, reset: true };
+        views.set(view.id, view); socket.on('drain', publish_all); socket.once('close', () => { try { close_view(view); } catch { shutdown('claude_native_pipe_unavailable'); } });
         clear_deadline();
         write(socket, { result: { available: true, stream_id: view.id, conversation_id: binding.provider_session_id,
             title: '', features, input_available, ...(!input_available ? { input_reason } : {}) } });
-        native({ command: 'view', stream_id: view.id, attached: true }); publish(view, true); return;
+        native({ command: 'view', stream_id: view.id, attached: true }); publish_all(); return;
     }
     const view = views.get(payload.stream_id);
     if (!view || view.closed || view.authority !== authority(request)) {
@@ -337,6 +347,7 @@ async function initialize(value) {
     });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
 }
+// Takes one event in. The views learn of all that have come together.
 async function receive(value) {
     if (!object(value) || typeof value.kind !== 'string') throw new Error('claude_native_frame_invalid');
     if (value.kind === 'init') { await initialize(value); return; }
@@ -354,7 +365,7 @@ async function receive(value) {
             if (!object(message) || !Array.isArray(message.content)) throw new Error('claude_native_history_invalid');
             const id = 'history:' + generation + ':' + index; rows.set(id, { id, message, state: 'completed' });
         }
-        available = true; publish_all(true);
+        available = changed = true;
         // Publish the endpoint only after an intact native snapshot validates.
         // Listing never races an advertised but uninitialized conversation.
         if (!registered && !disposed) {
@@ -366,16 +377,16 @@ async function receive(value) {
         return;
     }
     if (value.kind === 'invalidate') {
-        available = false; reset_projection(); publish_all(true); return;
+        available = false; changed = true; reset_projection(); return;
     }
     if (value.kind === 'state') {
-        input_available = value.input_available === true; input_reason = value.input_reason ?? ''; publish_all(); return;
+        input_available = value.input_available === true; input_reason = value.input_reason ?? ''; changed = true; return;
     }
     if (value.kind === 'permission') {
         if (!identity(value.id) || permissions.size >= 128) throw new Error('claude_native_request_capacity');
-        permissions.set(value.id, { ...value, revision: ++request_revision, claimed: false }); publish_all(); return;
+        permissions.set(value.id, { ...value, revision: ++request_revision, claimed: false }); changed = true; return;
     }
-    if (value.kind === 'retire') { permissions.delete(value.id); publish_all(); return; }
+    if (value.kind === 'retire') { permissions.delete(value.id); changed = true; return; }
     if (!available) return;
     if (value.kind === 'append') {
         if (!identity(value.uuid) || !object(value.message) || !Array.isArray(value.message.content)) throw new Error('claude_native_message_invalid');
@@ -395,14 +406,19 @@ async function receive(value) {
             if (chunk.kind === 'text') { if (item.type !== 'text') item = row.message.content[chunk.index] = { type: 'text', text: '' }; item.text += chunk.text; }
             else if (chunk.kind === 'thinking') { if (item.type !== 'thinking') item = row.message.content[chunk.index] = { type: 'thinking', thinking: '' }; item.thinking += chunk.text; }
             else if (chunk.kind === 'tool') row.message.content[chunk.index] = { type: 'tool_use', id: chunk.id, name: chunk.name, input_json_partial: '' };
-            else if (chunk.kind === 'input' && item.type === 'tool_use') item.input_json_partial += chunk.json;
+            else if (chunk.kind === 'input' && item.type === 'tool_use') {
+                // Shows the beginning until the message brings all of them. A
+                // resource for each piece would use up those of the conversation.
+                const partial = item.input_json_partial + chunk.json;
+                item.cut ||= bytes({ input: {}, input_json_partial: partial }) > max_inline;
+                if (!item.cut) item.input_json_partial = partial;
+            }
             else throw new Error('claude_native_chunk_without_start');
         }
     } else if (value.kind === 'step-end') {
         const row = rows.get(value.stream_id); if (row) row.state = value.failed ? 'failed' : 'completed';
     } else throw new Error('claude_native_event_unknown');
-    if (rows.size > 4096 || bytes([...rows.values()]) > max_state) throw new Error('claude_native_retained_capacity');
-    publish_all();
+    changed = true;
 }
 function unregister() {
     try { if (JSON.parse(fs.readFileSync(registration_file, 'utf8')).instance_id === instance_id) fs.unlinkSync(registration_file); }
@@ -433,6 +449,7 @@ process.stdout.on('error', () => shutdown('claude_native_pipe_unavailable'));
                 await receive(JSON.parse(line));
                 if (disposed) return;
             }
+            if (changed) publish_all();
         }
         shutdown('claude_native_runtime_closed');
     } catch (error) { shutdown(error.message || 'claude_native_source_unavailable'); }

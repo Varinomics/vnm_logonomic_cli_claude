@@ -47,8 +47,8 @@ async function send(binding, operation, payload) {
 function projection(connection) {
     const records = new Map(), requests = new Map(), resources = new Map(); let sequence = 0;
     return { records, requests, resources,
-        async until(condition) {
-            for (let count = 0; count < 40; ++count) {
+        async until(condition, events = 40) {
+            for (let count = 0; count < events; ++count) {
                 const event = await connection.next(); assert.equal(event.sequence, ++sequence);
                 if (event.reset) { records.clear(); requests.clear(); resources.clear(); }
                 for (const resource of event.resources ?? []) resources.set(resource.id, resource);
@@ -68,7 +68,7 @@ function projection(connection) {
 
 const handlers = new Map(), scheduled = [], timers = [], native_calls = [], children = [], states = new Map();
 const ready = deferred(), dispatch_ready = deferred(), views_changed = new Pieces();
-let live_id = identity, draft = '', read_count = 0, snapshot_race, fail_prompt = false, late_draft = false, late_switch = false, pending_prompt, hold_replies;
+let live_id = identity, draft = '', read_count = 0, snapshot_race, fail_prompt = false, late_draft = false, late_switch = false, pending_prompt, hold_pipe, hold_replies;
 let messages = [{ role: 'user', content: [{ type: 'text', text: 'Original user' }] },
     { role: 'assistant', content: [{ type: 'text', text: '**Native** Markdown Å 概要' },
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } },
@@ -154,6 +154,7 @@ const $ = {
         },
         send: async ({ token, text }) => {
             assert.equal(token, child_token);
+            await hold_pipe?.promise;
             if (hold_replies && text.startsWith('{"kind":"reply"')) { hold_replies.entered.resolve(); await hold_replies.release.promise; }
             await new Promise((done, reject) => child.stdin.write(text, error => error ? reject(error) : done()));
         },
@@ -243,6 +244,53 @@ try {
     assert.equal(await emit('session.append', { door: 'response', uuid: 'native-row', message: stored.message }, async () => stored), stored);
     await view.until(({ records }) => [...records.values()].some(record => record.message_id === 'native-row'));
     assert(![...view.records.values()].some(record => record.message_id.startsWith('step:')), 'commit replaces its provisional stream');
+
+    // However many pieces an answer has, and however large the arguments of a
+    // call grow, the view stays. The whole of them comes with the message.
+    const commit = async (uuid, content) => {
+        const row = { uuid, message: { type: 'assistant', role: 'assistant', content } };
+        await emit('session.append', { door: 'response', ...row }, async () => row);
+    };
+    const stream = async (index, sent) => {
+        const next = async function* () { yield* sent; return { ...native_result, index }; };
+        next.signal = next_step.signal;
+        const step = handlers.get('turn.step').handler($, { turnId: 'native-turn', index }, next);
+        while (!(await step.next()).done) { }
+    };
+    const long_input = { text: 'Change the oil. '.repeat(3000) };
+    const long_call = [{ kind: 'tool', index: 1, id: 'long-tool', name: 'Write' },
+        ...JSON.stringify(long_input).match(/.{1,24}/g).map(json => ({ kind: 'input', index: 1, json }))];
+    const resources = view.resources.size;
+    for (const [index, held] of [true, false].entries()) {
+        hold_pipe = held ? deferred() : undefined;
+        // The engine commits the text while the arguments of the call still come.
+        await stream(1 + index, async function* () {
+            yield { kind: 'text', index: 0, text: 'Before the long call.' };
+            await commit('text-' + index, [{ type: 'text', text: 'Before the long call.' }]);
+            yield* long_call;
+        }());
+        hold_pipe?.resolve(); hold_pipe = undefined;
+        const uuid = 'long-' + index;
+        await commit(uuid, [{ type: 'tool_use', id: 'long-tool', name: 'Write', input: long_input }]);
+        await view.until(({ records }) => {
+            assert([...records.values()].every(record => record.kind !== 'markdown' || record.text), 'a committed text leaves no empty one');
+            return [...records.values()].some(record => record.message_id === uuid);
+        }, long_call.length);
+        const call = [...view.records.values()].find(record => record.message_id === uuid);
+        assert.equal(view.resources.get(call.data_resource.id).byte_length, JSON.stringify({ input: long_input }).length);
+    }
+    assert(view.resources.size <= resources + 2, 'the pieces of a call must not use up the resources of the conversation');
+
+    // A view that reads slowly gets the text in fewer and larger changes.
+    const slow = await open(binding, 'chat-open', { stream_id: id(40), conversation_id: identity }); await slow.next();
+    await bounded(views_changed.read(), 'the slow view did not attach');
+    slow.socket.pause();
+    const part = 'x'.repeat(65536), parts = 40;
+    await stream(3, Array.from({ length: parts }, () => ({ kind: 'text', index: 0, text: part })));
+    await view.until(({ records }) => [...records.values()].some(record => record.text.length === part.length * parts));
+    slow.socket.resume();
+    await projection(slow).until(({ records }) => [...records.values()].some(record => record.text.length === part.length * parts), parts / 2);
+    await slow.close(); await bounded(views_changed.read(), 'the slow view did not detach');
     const ignored = { uuid: 'not-a-row', message: { type: 'user', content: [{ type: 'text', text: 'queue only' }] } };
     await emit('session.append', { door: 'queue', ...ignored }, async () => ignored);
     await emit('turn.complete', { reason: 'answer' });
