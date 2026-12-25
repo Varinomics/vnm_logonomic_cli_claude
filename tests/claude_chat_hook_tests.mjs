@@ -399,6 +399,15 @@ try {
     asking.controller.abort(); assert.deepEqual(await asking.result, { terminal: true });
     await current.until(({ requests }) => requests.size === 0);
 
+    // A history that fits as it is read in does not end the chat because its rows need more.
+    messages = Array.from({ length: 300 }, (_, index) => [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'read-' + index, name: 'Write', input: { file_path: 'report.txt', text: 'a'.repeat(27697) } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'read-' + index, content: 'OK' }] }]).flat();
+    await emit('session.load', { id: identity }, async () => ({ id: identity }));
+    await current.until(({ records, event }) => event.reset && records.size === messages.length);
+    await emit('turn.start', { turnId: 'native-turn' }); await emit('turn.complete', { reason: 'answer' });
+    await current.until(({ event }) => event.state.input_available);
+
     pending_prompt = { entered: deferred(), release: deferred() };
     const submitted = send(binding, 'chat-submit', { ...input, stream_id: id(11), operation_id: id(12) });
     await bounded(pending_prompt.entered.promise, 'native prompt did not enter');

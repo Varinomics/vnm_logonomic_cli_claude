@@ -40,7 +40,7 @@ const submissions = new Set();
 const rows = new Map(), permissions = new Map(), resources = new Map(), resource_keys = new Map();
 let binding, server, registered = false, available = false, disposed = false, generation = 0, request_revision = 0;
 let resource_bytes = 0, input_available = true, input_reason = '';
-let native_chat_record_changes, changed = false;
+let native_chat_record_changes, changed = false, grown = false;
 const shown_lengths = new WeakMap();
 
 function native(value) {
@@ -172,11 +172,14 @@ function publish(view, content, asks) {
     view.records = projected.records; view.order = projected.order; view.requests = new Map(asks.map(item => [item.id, copy(item)]));
 }
 // A view that has not taken its last frame yet gets all that changes meanwhile
-// with the next one.
+// with the next one. Only what the answer adds is measured with the rows. A
+// history that is read in has been measured as it came.
 function publish_all() {
-    changed = false;
+    const measured = grown;
+    changed = grown = false;
     try {
-        if (rows.size > 4096 || bytes([...rows.values()]) > max_state) throw new Error('claude_native_retained_capacity');
+        if (measured && (rows.size > 4096 || bytes([...rows.values()]) > max_state))
+            throw new Error('claude_native_retained_capacity');
         const waiting = [...views.values()].filter(view => !view.socket.writableNeedDrain);
         if (!waiting.length) return;
         const content = records(), asks = requests();
@@ -184,7 +187,7 @@ function publish_all() {
     } catch (error) { shutdown(error.message || 'claude_native_projection_unavailable'); }
 }
 function reset_projection() {
-    ++generation; rows.clear(); resources.clear(); resource_keys.clear(); resource_bytes = 0;
+    ++generation; rows.clear(); resources.clear(); resource_keys.clear(); resource_bytes = 0; grown = false;
     for (const request of permissions.values()) request.revision = ++request_revision;
     for (const view of views.values()) view.reset = true;
 }
@@ -423,7 +426,7 @@ async function receive(value) {
     } else if (value.kind === 'step-end') {
         const row = rows.get(value.stream_id); if (row) row.state = value.failed ? 'failed' : 'completed';
     } else throw new Error('claude_native_event_unknown');
-    changed = true;
+    changed = grown = true;
 }
 function unregister() {
     try { if (JSON.parse(fs.readFileSync(registration_file, 'utf8')).instance_id === instance_id) fs.unlinkSync(registration_file); }
