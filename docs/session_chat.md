@@ -94,7 +94,10 @@ bounded to 16 MiB. There are at most 128 open views, 4096 used view identities,
 at most 32 KiB. Closed views reject new mutations, while a known native outcome
 can still settle an already admitted operation. What comes while a pipe or a view
 is still taking an earlier frame goes with the next one, however many events that
-are. Queued writes beyond their bound or lost event order retire the optional
+are. Arguments of a call above the inline limit of 16 KiB are a resource in each
+state in which they are shown. While they arrive they are shown each time that
+they have doubled, and in full when the call is finished or its answer breaks
+off. Queued writes beyond their bound or lost event order retire the optional
 source rather than silently skipping content.
 
 `claude_chat_tests` runs the real C++ provider and packaged held helper against

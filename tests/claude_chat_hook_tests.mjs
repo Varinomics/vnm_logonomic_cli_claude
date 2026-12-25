@@ -2,6 +2,7 @@
 // deterministic stand-ins; this fixture does not claim stock Claude execution.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -279,24 +280,27 @@ try {
         const call = [...view.records.values()].find(record => record.message_id === uuid);
         assert.equal(view.resources.get(call.data_resource.id).byte_length, JSON.stringify({ input: long_input }).length);
     }
-    // All that has arrived is there while more is to come, and stays when the answer breaks off.
-    const text = `${'a'.repeat(18421)} and the end`;
-    for (const [index, size] of [9216, 32768].entries()) {
-        const broken = deferred(), seen = deferred(), id = 'broken-tool-' + index;
-        const call = records => [...records.values()].find(record => record.tool_call_id === id);
-        const step = assert.rejects(stream(10 + index, async function* () {
+    // The whole of the arguments that have arrived is there when the answer breaks off.
+    const partial = JSON.stringify({ text: `${'a'.repeat(18421)} and the end` });
+    const whole = createHash('sha256').update('application/json')
+        .update(JSON.stringify({ input: {}, input_json_partial: partial })).digest('hex');
+    const sizes = [16, 9216, 32768];
+    for (const [index, size] of sizes.entries()) {
+        const broken = deferred(), id = 'broken-tool-' + index;
+        const pieces = partial.match(new RegExp(`.{1,${size}}`, 'g'));
+        await assert.rejects(stream(10 + index, async function* () {
             yield { kind: 'tool', index: 0, id, name: 'Write' };
-            for (const json of JSON.stringify({ text }).match(new RegExp(`.{1,${size}}`, 'g'))) yield { kind: 'input', index: 0, json };
-            await seen.promise;
+            for (const json of pieces) yield { kind: 'input', index: 0, json };
             throw broken;
         }()), error => error === broken);
-        await view.until(({ records }) => call(records)?.text.includes(text));
-        assert.equal(call(view.records).state, 'in_progress');
-        seen.resolve(); await step;
-        await view.until(({ records }) => call(records).state === 'failed');
-        assert(call(view.records).text.includes(text), 'an answer that breaks off keeps the arguments that have arrived');
+        const call = records => [...records.values()].find(record => record.tool_call_id === id);
+        await view.until(({ records }) => call(records)?.state === 'failed', pieces.length + 40);
+        assert.equal(call(view.records).data_resource.version, whole, 'an answer that breaks off keeps the arguments that have arrived');
     }
-    assert(view.resources.size <= resources + 2, 'the pieces of a call must not use up the resources of the conversation');
+    // Each of the two long calls was shown when it passed 16 KiB and at each doubling, and both
+    // when they were finished. Each broken one was shown once, and all of them in full.
+    const states = 1 + Math.floor(Math.log2(JSON.stringify(long_input).length / 16384));
+    assert(view.resources.size - resources <= 2 * states + 1 + sizes.length + 1, 'the pieces of a call must not use up the resources of the conversation');
 
     // A view that reads slowly gets the text in fewer and larger changes.
     const slow = await open(binding, 'chat-open', { stream_id: id(40), conversation_id: identity }); await slow.next();

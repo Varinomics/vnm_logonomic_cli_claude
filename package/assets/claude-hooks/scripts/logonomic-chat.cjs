@@ -41,6 +41,7 @@ const rows = new Map(), permissions = new Map(), resources = new Map(), resource
 let binding, server, registered = false, available = false, disposed = false, generation = 0, request_revision = 0;
 let resource_bytes = 0, input_available = true, input_reason = '';
 let native_chat_record_changes, changed = false;
+const shown_lengths = new WeakMap();
 
 function native(value) {
     const encoded = JSON.stringify(value) + '\n';
@@ -78,6 +79,17 @@ function structured(target, value) {
     else target.data = value;
     return target;
 }
+// Every state in which long arguments are shown is a resource of its own, and a
+// stream takes only so many. While they arrive they are shown each time that
+// they have doubled, and in full as soon as no more are to come.
+function shown_call(row, value) {
+    const partial = value.input_json_partial, call = { input: value.input ?? {} };
+    if (partial === undefined) return call;
+    call.input_json_partial = partial;
+    if (row.state !== 'in_progress' || bytes(call) <= max_inline) return call;
+    if (partial.length >= 2 * (shown_lengths.get(value) ?? 0)) shown_lengths.set(value, partial.length);
+    return { ...call, input_json_partial: partial.slice(0, shown_lengths.get(value)) };
+}
 function block(row, index, kind, text = '', extra = {}) {
     return { id: 'block:' + hash(row.id + '\0' + index), message_id: row.id, turn_id: row.turn_id ?? '',
         role: ['user', 'assistant', 'system', 'tool'].includes(row.message.role ?? row.message.type)
@@ -110,13 +122,8 @@ function records() {
                 result.push(structured(block(row, index, value.type === 'text' ? 'markdown' : 'reasoning',
                     value.type === 'text' ? value.text : value.thinking ?? ''), { native: metadata }));
             } else if (value.type === 'tool_use' || value.type === 'server_tool_use') {
-                const named = { label: label(value.name), tool_call_id: value.id ?? '' }, partial = value.input_json_partial;
-                const call = { input: value.input ?? {}, ...(partial !== undefined ? { input_json_partial: partial } : {}) };
-                // A resource for each piece of arguments that still arrive would use up those of the
-                // conversation. As a text without its last lines, they only grow at the end.
-                result.push(partial !== undefined && bytes(call) > max_inline
-                    ? block(row, index, 'tool_call', JSON.stringify(call, null, 2).slice(0, -'"\n}'.length), named)
-                    : structured(block(row, index, 'tool_call', '', named), call));
+                result.push(structured(block(row, index, 'tool_call', '', { label: label(value.name),
+                    tool_call_id: value.id ?? '' }), shown_call(row, value)));
             } else if (value.type === 'tool_result' || value.type.endsWith('_tool_result')) {
                 const text = typeof value.content === 'string' ? value.content : Array.isArray(value.content)
                     ? value.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '';
