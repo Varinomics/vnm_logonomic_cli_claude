@@ -30,7 +30,7 @@ native start/completion boundary. Events are never merged by guessed text equali
 
 The existing `turn.step` generator forwards every native chunk unchanged and in
 order. It separately publishes visible text, thinking, tool starts, partial tool
-arguments up to 16 KiB and stop state. Opaque engine chunks pass through untouched. The
+arguments and stop state. Opaque engine chunks pass through untouched. The
 `session.append` hook observes `next(event)`'s committed UUID and intact final
 blocks. A committed response replaces its provisional streamed message. The
 native `queue` door is not a stored conversation row and is excluded.

@@ -279,6 +279,23 @@ try {
         const call = [...view.records.values()].find(record => record.message_id === uuid);
         assert.equal(view.resources.get(call.data_resource.id).byte_length, JSON.stringify({ input: long_input }).length);
     }
+    // All that has arrived is there while more is to come, and stays when the answer breaks off.
+    const text = `${'a'.repeat(18421)} and the end`;
+    for (const [index, size] of [9216, 32768].entries()) {
+        const broken = deferred(), seen = deferred(), id = 'broken-tool-' + index;
+        const call = records => [...records.values()].find(record => record.tool_call_id === id);
+        const step = assert.rejects(stream(10 + index, async function* () {
+            yield { kind: 'tool', index: 0, id, name: 'Write' };
+            for (const json of JSON.stringify({ text }).match(new RegExp(`.{1,${size}}`, 'g'))) yield { kind: 'input', index: 0, json };
+            await seen.promise;
+            throw broken;
+        }()), error => error === broken);
+        await view.until(({ records }) => call(records)?.text.includes(text));
+        assert.equal(call(view.records).state, 'in_progress');
+        seen.resolve(); await step;
+        await view.until(({ records }) => call(records).state === 'failed');
+        assert(call(view.records).text.includes(text), 'an answer that breaks off keeps the arguments that have arrived');
+    }
     assert(view.resources.size <= resources + 2, 'the pieces of a call must not use up the resources of the conversation');
 
     // A view that reads slowly gets the text in fewer and larger changes.

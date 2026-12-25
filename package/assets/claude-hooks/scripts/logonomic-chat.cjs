@@ -110,9 +110,13 @@ function records() {
                 result.push(structured(block(row, index, value.type === 'text' ? 'markdown' : 'reasoning',
                     value.type === 'text' ? value.text : value.thinking ?? ''), { native: metadata }));
             } else if (value.type === 'tool_use' || value.type === 'server_tool_use') {
-                result.push(structured(block(row, index, 'tool_call', '', { label: label(value.name),
-                    tool_call_id: value.id ?? '' }), { input: value.input ?? {},
-                    ...(value.input_json_partial !== undefined ? { input_json_partial: value.input_json_partial } : {}) }));
+                const named = { label: label(value.name), tool_call_id: value.id ?? '' }, partial = value.input_json_partial;
+                const call = { input: value.input ?? {}, ...(partial !== undefined ? { input_json_partial: partial } : {}) };
+                // A resource for each piece of arguments that still arrive would use up those of the
+                // conversation. As a text without its last lines, they only grow at the end.
+                result.push(partial !== undefined && bytes(call) > max_inline
+                    ? block(row, index, 'tool_call', JSON.stringify(call, null, 2).slice(0, -'"\n}'.length), named)
+                    : structured(block(row, index, 'tool_call', '', named), call));
             } else if (value.type === 'tool_result' || value.type.endsWith('_tool_result')) {
                 const text = typeof value.content === 'string' ? value.content : Array.isArray(value.content)
                     ? value.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '';
@@ -406,13 +410,7 @@ async function receive(value) {
             if (chunk.kind === 'text') { if (item.type !== 'text') item = row.message.content[chunk.index] = { type: 'text', text: '' }; item.text += chunk.text; }
             else if (chunk.kind === 'thinking') { if (item.type !== 'thinking') item = row.message.content[chunk.index] = { type: 'thinking', thinking: '' }; item.thinking += chunk.text; }
             else if (chunk.kind === 'tool') row.message.content[chunk.index] = { type: 'tool_use', id: chunk.id, name: chunk.name, input_json_partial: '' };
-            else if (chunk.kind === 'input' && item.type === 'tool_use') {
-                // Shows the beginning until the message brings all of them. A
-                // resource for each piece would use up those of the conversation.
-                const partial = item.input_json_partial + chunk.json;
-                item.cut ||= bytes({ input: {}, input_json_partial: partial }) > max_inline;
-                if (!item.cut) item.input_json_partial = partial;
-            }
+            else if (chunk.kind === 'input' && item.type === 'tool_use') item.input_json_partial += chunk.json;
             else throw new Error('claude_native_chunk_without_start');
         }
     } else if (value.kind === 'step-end') {
