@@ -70,6 +70,7 @@ function projection(connection) {
 const handlers = new Map(), scheduled = [], timers = [], native_calls = [], children = [], states = new Map();
 const ready = deferred(), dispatch_ready = deferred(), views_changed = new Pieces();
 let live_id = identity, draft = '', read_count = 0, snapshot_race, fail_prompt = false, late_draft = false, late_switch = false, pending_prompt, hold_pipe, hold_replies;
+let passing = 0; // so many writes still go through before hold_pipe holds one
 let messages = [{ role: 'user', content: [{ type: 'text', text: 'Original user' }] },
     { role: 'assistant', content: [{ type: 'text', text: '**Native** Markdown Å 概要' },
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } },
@@ -155,7 +156,7 @@ const $ = {
         },
         send: async ({ token, text }) => {
             assert.equal(token, child_token);
-            await hold_pipe?.promise;
+            if (--passing < 0) await hold_pipe?.promise;
             if (hold_replies && text.startsWith('{"kind":"reply"')) { hold_replies.entered.resolve(); await hold_replies.release.promise; }
             await new Promise((done, reject) => child.stdin.write(text, error => error ? reject(error) : done()));
         },
@@ -327,11 +328,11 @@ try {
     assert.equal(read_count, 1, 'ordinary deltas and commits cannot sample history again');
 
     let fallback = 0;
-    const make_permission = () => {
+    const make_permission = (tool_input = { path: '/native' }) => {
         const controller = new AbortController();
         const next = async () => { ++fallback; return { terminal: true }; };
         next.signal = controller.signal; next.budget = { remainingMs: 60000 };
-        const result = emit('classic.PermissionRequest', { session_id: identity, tool_name: 'Read', tool_input: { path: '/native' } }, next);
+        const result = emit('classic.PermissionRequest', { session_id: identity, tool_name: 'Read', tool_input }, next);
         return { result, controller };
     };
     let asking = make_permission();
@@ -380,6 +381,23 @@ try {
     assert.equal([...current.records.values()].filter(record => record.text === 'One committed row').length, 1,
         'a snapshot race is retried at a native boundary without guessing historical UUIDs');
     assert.equal((await send(binding, 'chat-resource', { stream_id: id(11), resource_id: original_image.id, version: original_image.version, offset: 0, max_bytes: 3 })).available, false);
+
+    // What has been written no longer counts towards the 16 MiB that may wait.
+    // A call of 6 MB comes in pieces, with the message and with its question.
+    const large_input = { text: 'x'.repeat(6000000) };
+    const first_hold = hold_pipe = deferred();
+    await emit('turn.start', { turnId: 'native-turn' });
+    await stream(30, [{ kind: 'tool', index: 0, id: 'large-tool', name: 'Write' },
+        ...JSON.stringify(large_input).match(/.{1,500000}/g).map(json => ({ kind: 'input', index: 0, json }))]);
+    hold_pipe = deferred(); passing = 8; first_hold.resolve();
+    while (passing >= 0) await new Promise(setImmediate);
+    await commit('large-row', [{ type: 'tool_use', id: 'large-tool', name: 'Write', input: large_input }]);
+    asking = make_permission(large_input);
+    hold_pipe.resolve(); hold_pipe = undefined;
+    await current.until(({ records, requests }) => requests.size === 1 &&
+        [...records.values()].some(record => record.message_id === 'large-row'));
+    asking.controller.abort(); assert.deepEqual(await asking.result, { terminal: true });
+    await current.until(({ requests }) => requests.size === 0);
 
     pending_prompt = { entered: deferred(), release: deferred() };
     const submitted = send(binding, 'chat-submit', { ...input, stream_id: id(11), operation_id: id(12) });

@@ -171,21 +171,23 @@ function chat_send(chat, value) {
     }
     chat.pending_bytes += size;
     if (chat.waiting) {
-        chat.waiting.text += text; chat.waiting.size += size;
+        chat.waiting.text += text;
         return chat.writer;
     }
-    const waiting = chat.waiting = { text, size };
+    const waiting = chat.waiting = { text };
     chat.writer = chat.writer.then(async () => {
         chat.waiting = undefined;
         for (let begin = 0; begin < waiting.text.length;) {
             if (chat.closed) return false;
             let end = Math.min(begin + 524288, waiting.text.length);
             if (end < waiting.text.length && /[\uD800-\uDBFF]/.test(waiting.text[end - 1])) --end;
-            await chat.send(waiting.text.slice(begin, end));
+            const part = waiting.text.slice(begin, end);
+            await chat.send(part);
+            chat.pending_bytes -= new TextEncoder().encode(part).length;
             begin = end;
         }
         return true;
-    }).catch(() => { chat.stop(); return false; }).finally(() => { chat.pending_bytes -= waiting.size; });
+    }).catch(() => { chat.stop(); return false; });
     return chat.writer;
 }
 
