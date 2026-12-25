@@ -285,22 +285,31 @@ try {
     const whole = createHash('sha256').update('application/json')
         .update(JSON.stringify({ input: {}, input_json_partial: partial })).digest('hex');
     const sizes = [16, 9216, 32768];
-    for (const [index, size] of sizes.entries()) {
-        const broken = deferred(), id = 'broken-tool-' + index;
+    const breaks_off = async (index, id, size, run) => {
         const pieces = partial.match(new RegExp(`.{1,${size}}`, 'g'));
-        await assert.rejects(stream(10 + index, async function* () {
-            yield { kind: 'tool', index: 0, id, name: 'Write' };
-            for (const json of pieces) yield { kind: 'input', index: 0, json };
-            throw broken;
-        }()), error => error === broken);
+        await run(index, [{ kind: 'tool', index: 0, id, name: 'Write' }, ...pieces.map(json => ({ kind: 'input', index: 0, json }))]);
         const call = records => [...records.values()].find(record => record.tool_call_id === id);
         await view.until(({ records }) => call(records)?.state === 'failed', pieces.length + 40);
         assert.equal(call(view.records).data_resource.version, whole, 'an answer that breaks off keeps the arguments that have arrived');
-    }
+    };
+    for (const [index, size] of sizes.entries())
+        await breaks_off(10 + index, 'broken-tool-' + index, size, async (step, sent) => {
+            const broken = new Error('the answer broke off');
+            await assert.rejects(stream(step, async function* () { yield* sent; throw broken; }()), broken);
+        });
+    // The same when the engine leaves the answer and its source fails to clean up.
+    await breaks_off(20, 'left-tool', 18000, async (step, sent) => {
+        const broken = new Error('the source did not clean up');
+        const next = async function* () { try { yield* sent; } finally { throw broken; } };
+        next.signal = next_step.signal;
+        const left = handlers.get('turn.step').handler($, { turnId: 'native-turn', index: step }, next);
+        for (const piece of sent) assert.equal((await left.next()).value, piece);
+        await assert.rejects(left.return(), broken);
+    });
     // Each of the two long calls was shown when it passed 16 KiB and at each doubling, and both
-    // when they were finished. Each broken one was shown once, and all of them in full.
+    // when they were finished. Each broken one was shown once, one of them twice, and all in full.
     const states = 1 + Math.floor(Math.log2(JSON.stringify(long_input).length / 16384));
-    assert(view.resources.size - resources <= 2 * states + 1 + sizes.length + 1, 'the pieces of a call must not use up the resources of the conversation');
+    assert(view.resources.size - resources <= 2 * states + 1 + sizes.length + 2, 'the pieces of a call must not use up the resources of the conversation');
 
     // A view that reads slowly gets the text in fewer and larger changes.
     const slow = await open(binding, 'chat-open', { stream_id: id(40), conversation_id: identity }); await slow.next();

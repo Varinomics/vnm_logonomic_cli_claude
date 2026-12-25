@@ -456,8 +456,11 @@ export function register(on) {
                 yield piece.value;
             }
         } finally {
-            if (!completed) await source.return?.();
-            if (chat?.ready && !event.agentId) void chat_send(chat, { kind: 'step-end', stream_id, failed: !completed });
+            try { if (!completed) await source.return?.(); }
+            finally {
+                if (chat?.ready && !event.agentId)
+                    void chat_send(chat, { kind: 'step-end', stream_id, failed: !completed });
+            }
         }
         if (!next.signal?.aborted && result.stopReason !== 'compaction') {
             try {
